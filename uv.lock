@@ -28,7 +28,7 @@ sdist = { url = "https://files.pythonhosted.org/packages/3f/d8/bdb7febea4b4fe5d3
 
 [[package]]
 name = "onomedit"
-version = "0.2.0"
+version = "0.2.1"
 source = { editable = "." }
 
 [package.optional-dependencies]
