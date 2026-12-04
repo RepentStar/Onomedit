@@ -81,6 +81,12 @@ def test_pwsh_registers_completer_and_values():
     # exe 调用（打包后的 onomedit.exe）同样触发补全
     assert "-CommandName onomedit, onomedit.exe" in script
     assert "--path-type" in script and "full" in script
+    assert (
+        "$prevIdx = if ($tokens.Count -gt 1 -and $tokens[-1] -eq "
+        "$wordToComplete -and $wordToComplete -ne '')" in script
+    )
+    assert "$tokens.Count - 2" in script
+    assert "$last = if ($prevIdx -ge 0) { $tokens[$prevIdx] } else { '' }" in script
 
 
 def test_fish_covers_subcommands_and_flags():

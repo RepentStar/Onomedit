@@ -365,7 +365,12 @@ Register-ArgumentCompleter -Native -CommandName onomedit, onomedit.exe -ScriptBl
 def _pwsh_main_body(words: str) -> str:
     # 在命令字面上构造完整脚本体；每行缩进对齐到 scriptblock 内
     body = f"""    # 当前补全目标前一个参数（用于值型选项）
-    $last = $tokens[$tokens.Count - 1]
+    $prevIdx = if ($tokens.Count -gt 1 -and $tokens[-1] -eq $wordToComplete -and $wordToComplete -ne '') {{
+        $tokens.Count - 2
+    }} else {{
+        $tokens.Count - 1
+    }}
+    $last = if ($prevIdx -ge 0) {{ $tokens[$prevIdx] }} else {{ '' }}
     if ($valueMap.ContainsKey($last)) {{
         $valueMap[$last] | Where-Object {{ $_ -like "$wordToComplete*" }} |
             ForEach-Object {{ [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) }}
