@@ -55,8 +55,10 @@ def test_collect_glob(tmp_path):
     assert sorted(os.path.basename(p) for p in got) == ["g1.txt", "g2.txt"]
 
 
-@pytest.mark.parametrize("pattern", ["report*.docx", "**/report*.docx"])
-def test_collect_recursive_glob(tmp_path, pattern):
+@pytest.mark.parametrize(
+    "pattern, recursive", [("report*.docx", True), ("**/report*.docx", False)]
+)
+def test_collect_recursive_glob(tmp_path, pattern, recursive):
     root = tmp_path / "test_files"
     deep = root.joinpath(*[f"level{i}" for i in range(12)])
     deep.mkdir(parents=True)
@@ -64,16 +66,41 @@ def test_collect_recursive_glob(tmp_path, pattern):
     for path in expected + [deep / "other.docx", deep / "report3.txt"]:
         path.write_text("x", encoding="utf-8")
 
-    got = collection.collect_paths([str(root / pattern)], recursive=True)
+    got = collection.collect_paths([str(root / pattern)], recursive=recursive)
     assert set(map(os.path.normpath, got)) == set(map(str, expected))
     assert len(got) == len(expected)
 
 
-def test_collect_glob_without_recursive_stays_shallow(tmp_path):
+@pytest.mark.parametrize("pattern", ["*.txt", "**.txt"])
+def test_collect_glob_without_globstar_stays_shallow(tmp_path, pattern):
     _make_tree(tmp_path)
-    assert collection.collect_paths([str(tmp_path / "*.txt")]) == [
+    assert collection.collect_paths([str(tmp_path / pattern)]) == [
         str(tmp_path / "a.txt")
     ]
+
+
+@pytest.mark.parametrize(
+    "pattern, recursive, expected",
+    [
+        ("./sub/**", False, ["sub", "sub/b.txt", "sub/deep", "sub/deep/c.txt"]),
+        ("./sub/**/", False, ["sub", "sub/deep"]),
+        ("./**/sub/*.txt", True, ["sub/b.txt"]),
+        ("./sub/**/../b.txt", True, ["sub/b.txt"]),
+        ("./s?b/", True, ["sub"]),
+        pytest.param(
+            r".\**\sub\*.txt",
+            True,
+            ["sub/b.txt"],
+            marks=pytest.mark.skipif(os.altsep is None, reason="Windows separators"),
+        ),
+    ],
+)
+def test_collect_globstar_segments(tmp_path, monkeypatch, pattern, recursive, expected):
+    _make_tree(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    got = collection.collect_paths([pattern], recursive=recursive)
+    assert sorted(map(os.path.normpath, got)) == sorted(map(os.path.normpath, expected))
+    assert all(os.path.basename(path) for path in got)
 
 
 @pytest.mark.parametrize("pattern", ["*.txt", "sub/*.txt", "s?b/[bc].txt"])

@@ -113,16 +113,18 @@ def build_parser() -> argparse.ArgumentParser:
         help=tr("编辑器模式批量重命名"),
         description=choose(
             "把文件名列表写入临时文件并拉起编辑器；用户修改保存后读回并批量重命名。\n"
-            "路径可含通配符；不提供路径时从剪贴板读取；若 stdin 来自管道则读其行作路径。",
+            "通配符 * 匹配单个路径段内的名称，独立的 ** 匹配零层或任意多层目录。\n"
+            "省略路径时从剪贴板或 stdin 管道读取。",
             "Write names to an edit file, open it in your editor, then apply the saved names.\n"
-            "Paths may include globs; input defaults to the clipboard or piped stdin.",
+            "In globs, * matches within one path segment and a standalone ** matches zero or more directory levels.\n"
+            "Input defaults to the clipboard or piped stdin.",
         ),
         epilog=choose(
             "示例:\n"
             "  onomedit rename a.txt b.txt\n"
             "  onomedit rename *.jpg --dry-run\n"
             "  onomedit rename --path-type full --absolute --dry-run *.jpg\n"
-            '  onomedit rename "照片/*.jpg" -r --dry-run  递归匹配子目录\n'
+            '  onomedit rename "照片/**/*.jpg" --dry-run  递归匹配各层目录\n'
             "  onomedit rename --no-editor --path-type name  仅应用规则不拉起编辑器\n"
             "  onomedit rename *.txt --exclude h d --dry-run  临时排除隐藏文件与目录\n"
             "  dir /b *.jpg | onomedit rename  从管道读入路径（编辑模式下重命名）",
@@ -130,13 +132,16 @@ def build_parser() -> argparse.ArgumentParser:
             "  onomedit rename a.txt b.txt\n"
             "  onomedit rename *.jpg --dry-run\n"
             "  onomedit rename --path-type full --absolute --dry-run *.jpg\n"
-            '  onomedit rename "photos/*.jpg" -r --dry-run  Search subfolders recursively\n'
+            '  onomedit rename "photos/**/*.jpg" --dry-run  Search all directory levels\n'
             "  onomedit rename --no-editor --path-type name  Apply rules without an editor\n"
             "  onomedit rename *.txt --exclude h d --dry-run  Exclude hidden files and folders\n"
             "  dir /b *.jpg | onomedit rename  Read paths from stdin",
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         add_help=False,
+    )
+    p_rename.add_argument(
+        "--help", action="help", help=choose("显示 rename 帮助", "Show rename help")
     )
     p_rename.add_argument(
         "paths",
@@ -182,8 +187,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--recursive",
         action="store_true",
         help=choose(
-            "递归匹配通配符：搜索模式所在目录及所有子目录（不受 --depth 限制）",
-            "Match globs in their folder and all subfolders (independent of --depth)",
+            "在通配符模式的最后一个路径段前插入 **（已有独立 ** 时沿用原模式）",
+            "Insert ** before the final segment of globs without a standalone **",
         ),
     )
     p_rename.add_argument(
@@ -191,8 +196,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         metavar="N",
         help=choose(
-            "临时目录搜索深度：1 = 直接子项，0 = 不展开；指定时临时开启子文件夹展开",
-            "Temporary folder depth: 1 = direct children, 0 = do not expand",
+            "覆盖配置并开启匹配后的目录展开。内建默认值 0 保留目录本身，"
+            "N 用第 1 到第 N 层的子项替换目录",
+            "Override the configured depth and expand matched directories. "
+            "The built-in default of 0 keeps the directory itself. "
+            "Depth N replaces it with entries at levels 1 through N",
         ),
     )
     p_rename.add_argument(

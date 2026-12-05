@@ -49,8 +49,8 @@ def collect_paths(
     """收集文件路径：参数优先，否则读剪贴板；过滤不存在的路径。
 
     Windows 上 shell 不展开通配符，程序内主动展开（glob）。
-    recursive=True 时，在模式的文件名部分前插入 **，匹配任意层级的子目录；
-    已含 ** 路径段的模式直接使用，显式文件/目录路径保持不变。
+    独占路径段的 ** 默认匹配零层或任意多层目录。
+    recursive=True 时，为其余通配符模式在最后一个路径段前插入 **。
     """
     paths: list[str] = []
     if raw_paths:
@@ -59,14 +59,21 @@ def collect_paths(
         # 剪贴板：优先 CF_HDROP（资源管理器复制文件/文件夹），否则解析文本路径
         paths.extend(clipboard_util.get_paths())
     expanded: list[str] = []
+    separators = os.sep + (os.altsep or "")
     for p in paths:
         if glob.has_magic(p):
             if recursive:
-                parent, name = os.path.split(p)
-                parts = os.path.normpath(p).split(os.sep)
-                if "**" not in parts:
-                    p = os.path.join(parent, "**", name)
-            expanded.extend(glob.glob(p, recursive=recursive))
+                tail = os.path.splitdrive(p)[1]
+                if os.altsep:
+                    tail = tail.replace(os.altsep, os.sep)
+                if "**" not in tail.split(os.sep):
+                    trimmed = p.rstrip(separators)
+                    parent, name = os.path.split(trimmed)
+                    p = os.path.join(parent, "**", name) + p[len(trimmed) :]
+            for match in glob.glob(p, recursive=True):
+                # 目录匹配项可能自带尾部分隔符，编辑器需要其实际名称。
+                parent, name = os.path.split(match)
+                expanded.append(match if name else parent)
         else:
             expanded.append(p)
     return [p for p in expanded if os.path.exists(p)]

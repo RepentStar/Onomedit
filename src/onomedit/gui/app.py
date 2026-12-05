@@ -96,7 +96,7 @@ class MainWindow:
         self.depth_var = tk.IntVar(value=self.cfg.subdirs_depth)
         self.depth_spin = ttk.Spinbox(
             opts,
-            from_=1,
+            from_=0,
             to=99,
             width=4,
             textvariable=self.depth_var,
@@ -186,7 +186,7 @@ class MainWindow:
         列表显示即最终写入顺序，故展开后统一按 sort_by 排序。
         """
         self.listbox.delete(0, "end")
-        depth = int(self.depth_var.get() or 1)
+        depth = self.depth_var.get()
         expand = self.subdirs_var.get()
         shown: list[str] = []
         for p in self.paths:
@@ -212,7 +212,7 @@ class MainWindow:
         cfg = config_mod.load_config()
         cfg.path_type = self.path_type_var.get()
         cfg.expand_subdirs = False
-        cfg.subdirs_depth = int(self.depth_var.get() or 1)
+        cfg.subdirs_depth = self.depth_var.get()
         if no_editor:
             cfg.open_editor = False
 

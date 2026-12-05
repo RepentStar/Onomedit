@@ -1,6 +1,8 @@
 """CLI：rename 参数解析与 restore 确认。"""
 
 import io
+from contextvars import copy_context
+from pathlib import Path
 
 import pytest
 
@@ -105,6 +107,75 @@ def test_rename_depth_parses():
     assert args.depth == 3
 
 
+@pytest.mark.parametrize(
+    "args, expected",
+    [
+        (["./*"], ["root.txt", "notes.md", "sub"]),
+        (["./*.txt"], ["root.txt"]),
+        (["./**/*.txt"], ["root.txt", "sub/one.txt", "sub/deep/two.txt"]),
+        (["./**.txt"], ["root.txt"]),
+        (["-r", "*.txt"], ["root.txt", "sub/one.txt", "sub/deep/two.txt"]),
+        (["-r", "./sub/*.txt"], ["sub/one.txt", "sub/deep/two.txt"]),
+        (["-r", "./**/sub/*.txt"], ["sub/one.txt"]),
+        (
+            ["./**/*.txt", "--depth", "0"],
+            ["root.txt", "sub/one.txt", "sub/deep/two.txt"],
+        ),
+        (["-r", "./sub"], ["sub"]),
+        (["./sub", "--depth", "1"], ["sub/one.txt", "sub/deep"]),
+        (["./sub/**"], ["sub", "sub/one.txt", "sub/deep", "sub/deep/two.txt"]),
+    ],
+)
+def test_rename_glob_and_depth(
+    tmp_path, monkeypatch, isolated_config, capsys, args, expected
+):
+    from onomedit.cli import main
+
+    root = tmp_path / "tree"
+    (root / "sub" / "deep").mkdir(parents=True)
+    for name in ("root.txt", "notes.md", "sub/one.txt", "sub/deep/two.txt"):
+        (root / name).touch()
+    monkeypatch.chdir(root)
+
+    assert main(["rename", *args, "--no-editor", "--dry-run"]) == 0
+    pairs = [
+        line.split("  →  ", 1)
+        for line in capsys.readouterr().out.splitlines()
+        if "  →  " in line
+    ]
+    assert sorted(Path(old).as_posix() for old, _ in pairs) == sorted(expected)
+    assert all(Path(old) == Path(new) for old, new in pairs)
+
+
+@pytest.mark.parametrize(
+    "language, glob_help, depth_help",
+    [
+        ("zh-CN", "独立的 ** 匹配零层或任意多层目录", "内建默认值 0 保留目录本身"),
+        (
+            "en-US",
+            "a standalone ** matches zero or more directory levels",
+            "default of 0",
+        ),
+    ],
+)
+def test_rename_help_describes_glob_and_depth(
+    isolated_config, capsys, language, glob_help, depth_help
+):
+    from onomedit.cli import main
+
+    cfg = config_mod.default_config()
+    cfg.language = language
+    config_mod.save_config(cfg)
+
+    with pytest.raises(SystemExit) as exc:
+        copy_context().run(main, ["rename", "--help"])
+
+    assert exc.value.code == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert glob_help in help_text
+    assert depth_help in help_text
+
+
 @pytest.mark.parametrize("flag", ["-r", "--recursive"])
 def test_cmd_rename_recursive_matches_only_reports(
     tmp_path, isolated_config, capsys, flag
@@ -166,6 +237,12 @@ def test_cmd_rename_depth_overrides_cfg(monkeypatch, isolated_config):
     """--depth 临时覆盖 subdirs_depth 并临时开启子文件夹展开（不改配置文件）。"""
     import onomedit.cli as cli_mod
 
+    cfg = config_mod.default_config()
+    cfg.editor = "nvim"
+    cfg.expand_subdirs = False
+    cfg.subdirs_depth = 10
+    config_mod.save_config(cfg)
+    config_before = config_mod.config_path().read_bytes()
     captured = {}
 
     class _Result:
@@ -193,6 +270,7 @@ def test_cmd_rename_depth_overrides_cfg(monkeypatch, isolated_config):
     cli_mod._cmd_rename(args)
     assert captured["cfg"].subdirs_depth == 2
     assert captured["cfg"].expand_subdirs is True  # 指定深度隐含展开
+    assert config_mod.config_path().read_bytes() == config_before
 
 
 def test_rename_reverse_parses():

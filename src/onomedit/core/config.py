@@ -89,7 +89,7 @@ class Config:
     enable_envvars: bool = True
     enable_auto_rules: bool = True
     expand_subdirs: bool = True
-    subdirs_depth: int = 10
+    subdirs_depth: int = 0
     exclude: ExcludeOptions = field(default_factory=ExcludeOptions)
     preview: PreviewOptions = field(default_factory=PreviewOptions)
     safety: SafetyOptions = field(default_factory=SafetyOptions)

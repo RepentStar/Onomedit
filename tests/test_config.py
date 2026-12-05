@@ -13,11 +13,11 @@ def test_default_values():
     assert cfg.apply_rules is True
     assert cfg.exclude.hidden is True
     assert cfg.exclude.files is False
-    # 默认：差异/距离预览关闭；展开子文件夹开启（层级 10）
+    # 默认关闭差异/距离预览，目录展开深度为 0。
     assert cfg.preview.diff is False
     assert cfg.preview.distance is False
     assert cfg.expand_subdirs is True
-    assert cfg.subdirs_depth == 10
+    assert cfg.subdirs_depth == 0
     assert cfg.sort_by == "default"  # 重命名顺序默认不排序
     assert cfg.sort_reverse is False  # 默认不反转
     assert cfg.safety.sanitize is True
@@ -50,6 +50,7 @@ def test_from_dict_fills_defaults_for_missing():
     assert cfg.editor == "vim"
     assert cfg.path_type == "stem"  # 默认值填充
     assert cfg.exclude.hidden is True
+    assert cfg.subdirs_depth == 0
 
 
 def test_from_dict_ignores_unknown_keys():
