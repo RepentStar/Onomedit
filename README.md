@@ -516,7 +516,7 @@ onomedit config set auto_rules '[]'           # 清空规则
 | `help [topic]`                | 查看总帮助或某个子命令帮助 |
 | `config 【操作】`             | 查看、修改或重置配置       |
 | `rename [paths...] 【选项】`  | 批量重命名                 |
-| `restore [--all] [--partial]` | 按日志恢复                 |
+| `restore [--all] [--partial] [--yes]` | 按日志恢复                 |
 | `history [--all]`             | 查看日志                   |
 | `gui`                         | 启动图形界面               |
 | `version`                     | 显示版本                   |
@@ -587,17 +587,20 @@ onomedit config reset
 
 覆盖现有配置并恢复默认。下次加载时会重新探测空的编辑器设置；重要规则建议提前备份。
 
-### `restore [--all] [--partial]`
+### `restore [--all] [--partial] [--yes]`
 
 恢复会倒序执行日志中的 `新路径 → 旧路径`，降低链式改名冲突。
 
 ```powershell
-onomedit restore             # 恢复最近一次成功记录
-onomedit restore --all       # 恢复 history.log 中的全部历史
-onomedit restore --partial   # 打开最近一次日志，保留想恢复的行
+onomedit restore              # 显示最近一次记录条数，确认后恢复
+onomedit restore --all        # 显示 history.log 中的全部条数，确认后恢复
+onomedit restore --all --yes  # 跳过条数提示与确认，直接恢复全部历史
+onomedit restore --partial    # 打开最近一次日志，保留想恢复的行
 ```
 
-`--partial` 会打开包含 `旧路径<-->新路径` 的临时文件。删除不想恢复的整行，保留想恢复的行，然后保存退出；不要修改分隔符或新增行。
+无参数和 `--all` 模式会在执行前显示待恢复条数并请求 `[y/N]` 确认。仅输入 `y` 或 `yes`（不区分大小写）会执行；直接回车或其他输入会取消。脚本及无人值守场景可使用 `--yes` 跳过条数提示与确认。
+
+`--partial` 会打开包含 `旧路径<-->新路径` 的临时文件。删除不想恢复的整行，保留想恢复的行，然后保存退出；不要修改分隔符或新增行。编辑器筛选本身已提供事前选择，因此该模式不额外请求 `[y/N]` 确认。
 
 `--all` 与 `--partial` 同时出现时，当前实现优先执行 `--partial`，只筛选最近一次记录；建议不要组合。恢复目标被占用时会沿用安全冲突处理并可能添加序号。
 

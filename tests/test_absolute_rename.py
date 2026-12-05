@@ -110,7 +110,7 @@ def test_absolute_cli_preview_execute_and_restore(
     assert log.read_last() == [(str(source), str(target))]
     assert log.read_history()[-1] == (str(source), str(target))
     monkeypatch.chdir(target.parent)
-    assert cli.main(["restore"]) == 0
+    assert cli.main(["restore", "--yes"]) == 0
     assert source.read_text(encoding="utf-8") == "original photo"
     assert not target.exists()
 

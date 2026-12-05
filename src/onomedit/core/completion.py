@@ -31,7 +31,7 @@ _VALUE_CHOICES: dict[str, list[str]] = {
 # 子命令 -> 布尔选项（无取值）。config 的子操作在 {config} 里单独处理。
 _BOOL_FLAGS: dict[str, list[str]] = {
     "rename": ["--dry-run", "--no-editor", "--absolute", "--multi-tab", "--reverse", "-r", "--recursive"],
-    "restore": ["--all", "--partial"],
+    "restore": ["--all", "--partial", "--yes"],
     "history": ["--all"],
 }
 _VALUE_FLAGS: dict[str, list[str]] = {
@@ -83,6 +83,7 @@ _FLAG_TIPS: dict[str, str] = {
     "--path-type": "路径类型",
     "--all": "作用于全部历史",
     "--partial": "用编辑器筛选日志行",
+    "--yes": "跳过恢复确认",
 }
 _VALUE_TIPS: dict[str, dict[str, str]] = {
     "--path-type": {
@@ -145,6 +146,7 @@ def completion_for(shell: str) -> str:
         ("查看重命名日志", "View rename history"),
         ("编辑器模式批量重命名", "Batch rename in editor mode"),
         ("恢复重命名", "Restore renames"),
+        ("跳过恢复确认", "Skip restore confirmation"),
         ("版本信息", "Version information"),
         ("完整路径", "Full path"),
         ("仅文件名", "File name only"),
@@ -292,7 +294,7 @@ _onomedit() {{
 {_zsh_rename_args()}
             ;;
         restore)
-            _arguments -s '--all[恢复全部历史]' '--partial[编辑器筛选日志行]'
+            _arguments -s '--all[恢复全部历史]' '--partial[编辑器筛选日志行]' '--yes[跳过恢复确认]'
             ;;
         history)
             _arguments -s '--all[查看全部历史]'
@@ -384,7 +386,7 @@ def _pwsh_main_body(words: str) -> str:
             $candidates = {','.join(repr(flag) for flag in _BOOL_FLAGS['rename'])},
                 '--timeout','--depth','--sort-by','--exclude','--path-type'
         }}
-        'restore' {{ $candidates = '--all','--partial' }}
+        'restore' {{ $candidates = '--all','--partial','--yes' }}
         'history' {{ $candidates = '--all' }}
         'config'  {{ $candidates = 'set','set-editor','reset' }}
         'completion' {{ $candidates = {_ps_shell_array()} }}
@@ -425,7 +427,7 @@ def _gen_fish() -> str:
     lines.append(
         "complete -c onomedit -f -n '__fish_seen_subcommand_from rename' -s r -d '递归匹配通配符'"
     )
-    lines.extend(_fish_sub("restore", ["--all", "--partial"], {}))
+    lines.extend(_fish_sub("restore", ["--all", "--partial", "--yes"], {}))
     lines.extend(_fish_sub("history", ["--all"], {}))
     lines.extend(_fish_sub("config", [], {}))
     lines.append(
@@ -538,7 +540,7 @@ Register-ArgumentCompleter -CommandName onomedit, onomedit.exe -ScriptBlock {{
     switch ($cmd) {{
         ''           {{ $candidates = $commands }}
         'rename'     {{ $candidates = $renameOpts }}
-        'restore'    {{ $candidates = @(@{{ name='--all'; tip='恢复全部历史' }}, @{{ name='--partial'; tip='用编辑器筛选日志行' }}) }}
+        'restore'    {{ $candidates = @(@{{ name='--all'; tip='恢复全部历史' }}, @{{ name='--partial'; tip='用编辑器筛选日志行' }}, @{{ name='--yes'; tip='跳过恢复确认' }}) }}
         'history'    {{ $candidates = @(@{{ name='--all'; tip='查看全部历史' }}) }}
         'config'     {{ $candidates = @(@{{ name='set'; tip='设置配置项' }}, @{{ name='set-editor'; tip='设置编辑器' }}, @{{ name='reset'; tip='重置默认配置' }}) }}
         'completion' {{ $candidates = @(

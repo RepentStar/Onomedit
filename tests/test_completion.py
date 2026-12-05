@@ -41,6 +41,27 @@ def test_every_shell_completes_recursive(shell):
         assert "-r" in script
 
 
+@pytest.mark.parametrize("shell", completion.supported_shells())
+def test_every_shell_completes_restore_yes(shell):
+    script = completion.completion_for(shell)
+    assert ("-l yes" if shell == "fish" else "--yes") in script
+
+
+def test_restore_yes_completion_tip_is_localized():
+    from onomedit import i18n
+
+    previous = i18n.get_language()
+    try:
+        i18n.set_language("zh-CN")
+        assert "tip='跳过恢复确认'" in completion.completion_for("psc")
+        i18n.set_language("en-US")
+        script = completion.completion_for("psc")
+        assert "tip='Skip restore confirmation'" in script
+        assert "跳过恢复确认" not in script
+    finally:
+        i18n.set_language(previous)
+
+
 def test_bash_covers_rename_and_config():
     script = completion.completion_for("bash")
     for flag in (

@@ -1,9 +1,12 @@
-"""CLI：rename 子命令参数解析（含临时排除 --exclude）。"""
+"""CLI：rename 参数解析与 restore 确认。"""
+
+import io
 
 import pytest
 
 from onomedit.cli import build_parser
 from onomedit.core import config as config_mod
+from onomedit.core.logger import RenameLogger
 
 
 def test_rename_exclude_parses_multi_tags():
@@ -421,3 +424,198 @@ def test_pipe_hint_posix_mentions_bash(monkeypatch):
     hint = cli_mod._pipe_hint()
     assert "find" in hint and "cd /some/dir" in hint
     assert "Get-ChildItem" not in hint  # POSIX 无 PowerShell 表格问题
+
+
+def _restore_entry(tmp_path, index):
+    log = RenameLogger(config_mod.log_dir())
+    log.begin_session()
+    old = tmp_path / f"old-{index}.txt"
+    new = tmp_path / f"new-{index}.txt"
+    new.write_text(f"content-{index}", encoding="utf-8")
+    log.record(str(old), str(new))
+    return log, old, new
+
+
+@pytest.mark.parametrize("response", ["", "\n", "n\n", "no\n", "yep\n", " \t\n"])
+def test_restore_defaults_to_cancel(
+    tmp_path, isolated_config, monkeypatch, capsys, response
+):
+    import onomedit.cli as cli_mod
+
+    log, old, new = _restore_entry(tmp_path, 0)
+    logs_before = (log.last_path.read_bytes(), log.history_path.read_bytes())
+    monkeypatch.setattr(cli_mod.sys, "stdin", io.StringIO(response))
+
+    assert cli_mod.main(["restore"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "本次将恢复 1 条记录\n确认执行恢复? [y/N] 已取消恢复\n"
+    assert captured.err == ""
+    assert not old.exists()
+    assert new.read_text(encoding="utf-8") == "content-0"
+    assert (log.last_path.read_bytes(), log.history_path.read_bytes()) == logs_before
+
+
+@pytest.mark.parametrize("response", ["y\n", " YES \n", "YeS\n"])
+def test_restore_accepts_yes_response(
+    tmp_path, isolated_config, monkeypatch, capsys, response
+):
+    import onomedit.cli as cli_mod
+
+    _, old, new = _restore_entry(tmp_path, 0)
+    monkeypatch.setattr(cli_mod.sys, "stdin", io.StringIO(response))
+
+    assert cli_mod.main(["restore"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == (
+        "本次将恢复 1 条记录\n"
+        "确认执行恢复? [y/N] 恢复完成: 成功 1 / 失败 0 / 无变化 0 / 总计 1\n"
+    )
+    assert captured.err == ""
+    assert old.read_text(encoding="utf-8") == "content-0"
+    assert not new.exists()
+
+
+def test_restore_all_counts_history_and_restores(
+    tmp_path, isolated_config, monkeypatch, capsys
+):
+    import onomedit.cli as cli_mod
+
+    _, first_old, first_new = _restore_entry(tmp_path, 0)
+    _, second_old, second_new = _restore_entry(tmp_path, 1)
+    monkeypatch.setattr(cli_mod.sys, "stdin", io.StringIO("y\n"))
+
+    assert cli_mod.main(["restore", "--all"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == (
+        "本次将恢复 2 条记录\n"
+        "确认执行恢复? [y/N] 恢复完成: 成功 2 / 失败 0 / 无变化 0 / 总计 2\n"
+    )
+    assert captured.err == ""
+    assert first_old.read_text(encoding="utf-8") == "content-0"
+    assert second_old.read_text(encoding="utf-8") == "content-1"
+    assert not first_new.exists()
+    assert not second_new.exists()
+
+
+@pytest.mark.parametrize("all_history", [False, True])
+def test_restore_yes_skips_confirmation(
+    tmp_path, isolated_config, monkeypatch, capsys, all_history
+):
+    import onomedit.cli as cli_mod
+
+    _, old, new = _restore_entry(tmp_path, 0)
+    monkeypatch.setattr(
+        "builtins.input", lambda: pytest.fail("--yes must not read confirmation")
+    )
+    args = ["restore", "--yes", *(["--all"] if all_history else [])]
+
+    assert cli_mod.main(args) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "恢复完成: 成功 1 / 失败 0 / 无变化 0 / 总计 1\n"
+    assert captured.err == ""
+    assert old.read_text(encoding="utf-8") == "content-0"
+    assert not new.exists()
+
+
+@pytest.mark.parametrize("args", [["--yes"], ["--all", "--yes"]])
+def test_restore_yes_empty_log_keeps_original_summary(
+    isolated_config, monkeypatch, capsys, args
+):
+    import onomedit.cli as cli_mod
+
+    monkeypatch.setattr(
+        "builtins.input", lambda: pytest.fail("--yes must not read confirmation")
+    )
+
+    assert cli_mod.main(["restore", *args]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "恢复完成: 成功 0 / 失败 0 / 无变化 0 / 总计 0\n"
+    assert captured.err == ""
+
+
+@pytest.mark.parametrize(
+    ("response", "ending"),
+    [
+        ("", "已取消恢复"),
+        ("y\n", "恢复完成: 成功 0 / 失败 0 / 无变化 0 / 总计 0"),
+    ],
+)
+def test_restore_empty_log_still_confirms(
+    isolated_config, monkeypatch, capsys, response, ending
+):
+    import onomedit.cli as cli_mod
+
+    monkeypatch.setattr(cli_mod.sys, "stdin", io.StringIO(response))
+
+    assert cli_mod.main(["restore"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == f"本次将恢复 0 条记录\n确认执行恢复? [y/N] {ending}\n"
+    assert captured.err == ""
+
+
+@pytest.mark.parametrize("args", [["--partial"], ["--all", "--partial", "--yes"]])
+def test_restore_partial_skips_confirmation_and_keeps_priority(
+    tmp_path, isolated_config, monkeypatch, capsys, fake_editor, args
+):
+    import onomedit.cli as cli_mod
+
+    _, first_old, first_new = _restore_entry(tmp_path, 0)
+    _, second_old, second_new = _restore_entry(tmp_path, 1)
+    cfg = config_mod.default_config()
+    cfg.editor = fake_editor("set", "1", f"{second_old}<-->{second_new}")
+    config_mod.save_config(cfg)
+    monkeypatch.setattr(
+        "builtins.input", lambda: pytest.fail("--partial must not read confirmation")
+    )
+
+    assert cli_mod.main(["restore", *args]) == 0
+    captured = capsys.readouterr()
+    assert "本次将恢复" not in captured.out
+    assert "确认执行恢复" not in captured.out
+    assert "恢复完成: 成功 1 / 失败 0 / 无变化 0 / 总计 1" in captured.out
+    assert captured.err == ""
+    assert not first_old.exists()
+    assert first_new.read_text(encoding="utf-8") == "content-0"
+    assert second_old.read_text(encoding="utf-8") == "content-1"
+    assert not second_new.exists()
+
+
+def test_restore_english_confirmation(
+    tmp_path, isolated_config, monkeypatch, capsys
+):
+    import onomedit.cli as cli_mod
+
+    cfg = config_mod.default_config()
+    cfg.language = "en-US"
+    config_mod.save_config(cfg)
+    _, old, new = _restore_entry(tmp_path, 0)
+    monkeypatch.setattr(cli_mod.sys, "stdin", io.StringIO(""))
+
+    assert cli_mod.main(["restore"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == (
+        "Entries to restore: 1\nProceed with restore? [y/N] Restore cancelled\n"
+    )
+    assert captured.err == ""
+    assert not old.exists()
+    assert new.read_text(encoding="utf-8") == "content-0"
+
+
+def test_restore_input_error_does_not_execute(
+    tmp_path, isolated_config, monkeypatch, capsys
+):
+    import onomedit.cli as cli_mod
+
+    _, old, new = _restore_entry(tmp_path, 0)
+
+    def fail_input():
+        raise OSError("stdin failed")
+
+    monkeypatch.setattr("builtins.input", fail_input)
+
+    assert cli_mod.main(["restore"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == "本次将恢复 1 条记录\n确认执行恢复? [y/N] "
+    assert captured.err == "错误: stdin failed\n"
+    assert not old.exists()
+    assert new.read_text(encoding="utf-8") == "content-0"

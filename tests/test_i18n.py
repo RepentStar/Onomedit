@@ -28,6 +28,10 @@ def test_english_catalog_formats_values():
         "Added 2 items; 5 total"
     )
     assert i18n.tr("就绪") == "Ready"
+    assert i18n.tr("跳过恢复确认") == "Skip restore confirmation"
+    assert i18n.tr("本次将恢复 {count} 条记录", count=3) == "Entries to restore: 3"
+    assert i18n.tr("确认执行恢复? [y/N] ") == "Proceed with restore? [y/N] "
+    assert i18n.tr("已取消恢复") == "Restore cancelled"
 
 
 def test_config_persists_language(isolated_config):

@@ -35,7 +35,7 @@ try {
 
     # 4. restore 恢复上次
     Write-Host "== restore =="
-    uv run onomedit restore
+    uv run onomedit restore --yes
     if ($LASTEXITCODE -ne 0) { throw "restore 失败" }
     if (-not (Test-Path (Join-Path $tmp "a.txt"))) { throw "恢复后 a.txt 应存在" }
 
@@ -69,7 +69,7 @@ try {
     }
     Push-Location $targetDir
     try {
-        uv run --project $root onomedit restore
+        uv run --project $root onomedit restore --yes
         if ($LASTEXITCODE -ne 0) { throw '切换目录后恢复失败' }
     }
     finally {

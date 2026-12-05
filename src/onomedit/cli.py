@@ -213,10 +213,12 @@ def build_parser() -> argparse.ArgumentParser:
         "restore",
         help=tr("恢复重命名"),
         description=choose(
-            "按日志反向恢复：默认恢复最近一次；--all 恢复全部历史；--partial 在编辑器中筛选日志行。",
-            "Restore renames from the log. Use --all for all history or --partial to filter entries in an editor.",
+            "按日志反向恢复：默认恢复最近一次；--all 恢复全部历史；--partial 在编辑器中筛选日志行。\n"
+            "无参数和 --all 在执行前显示条数并请求 [y/N] 确认；--yes 跳过确认。",
+            "Restore renames from the log. Use --all for all history or --partial to filter entries in an editor.\n"
+            "Default and --all modes show the entry count and ask for [y/N] confirmation; --yes skips confirmation.",
         ),
-        epilog="示例:\n  onomedit restore\n  onomedit restore --all\n  onomedit restore --partial",
+        epilog="示例:\n  onomedit restore\n  onomedit restore --all\n  onomedit restore --partial\n  onomedit restore --all --yes",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         add_help=False,
     )
@@ -224,6 +226,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_restore.add_argument(
         "--partial", action="store_true", help=tr("恢复部分（编辑器筛选日志行）")
     )
+    p_restore.add_argument("--yes", action="store_true", help=tr("跳过恢复确认"))
     p_restore.set_defaults(handler=_cmd_restore)
 
     p_history = sub.add_parser(
@@ -513,6 +516,20 @@ def _cmd_restore(args) -> int:
             print(tr("错误: {error}", error=e), file=sys.stderr)
             return 1
     else:
+        if not args.yes:
+            pending = log.read_history() if args.all else log.read_last()
+            print(tr("本次将恢复 {count} 条记录", count=len(pending)))
+            try:
+                print(tr("确认执行恢复? [y/N] "), end="", flush=True)
+                response = input()
+            except EOFError:
+                response = ""
+            except OSError as e:
+                print(tr("错误: {error}", error=e), file=sys.stderr)
+                return 1
+            if response.strip().lower() not in {"y", "yes"}:
+                print(tr("已取消恢复"))
+                return 0
         try:
             result = restore(log, all_history=args.all)
         except PipelineError as e:
