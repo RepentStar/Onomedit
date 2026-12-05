@@ -11,11 +11,13 @@ uv run python -m nuitka `
     --assume-yes-for-downloads `
     --enable-plugin=tk-inter `
     --include-package=onomedit `
+    --include-data-files=src/onomedit/gui/assets/onomedit.png=onomedit/gui/assets/onomedit.png `
     --include-package=ttkbootstrap `
     --include-package-data=ttkbootstrap `
     --include-package=tkinterdnd2 `
     --include-package-data=tkinterdnd2 `
     --include-package=PIL `
+    --windows-icon-from-ico=src/onomedit/gui/assets/onomedit.ico `
     --windows-console-mode=force `
     --output-dir=dist `
     --output-filename=onomedit.exe `

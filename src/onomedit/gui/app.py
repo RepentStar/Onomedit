@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import threading
 import tkinter as tk
+from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from onomedit.core import collection
@@ -36,6 +37,8 @@ class MainWindow:
 
     def _build(self) -> None:
         self.root.title(tr("Onomedit - 批量重命名"))
+        icon_path = Path(__file__).with_name("assets") / "onomedit.png"
+        self.root.iconphoto(True, tk.PhotoImage(master=self.root, file=str(icon_path)))
         self.root.geometry("780x560")
 
         main = ttk.Frame(self.root, padding=10)
