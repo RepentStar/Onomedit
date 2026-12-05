@@ -511,16 +511,16 @@ onomedit config set auto_rules '[]'           # 清空规则
 
 ## 全部子命令
 
-| 子命令                        | 用途                       |
-| ----------------------------- | -------------------------- |
-| `help [topic]`                | 查看总帮助或某个子命令帮助 |
-| `config 【操作】`             | 查看、修改或重置配置       |
-| `rename [paths...] 【选项】`  | 批量重命名                 |
+| 子命令                                | 用途                       |
+| ------------------------------------- | -------------------------- |
+| `help [topic]`                        | 查看总帮助或某个子命令帮助 |
+| `config 【操作】`                     | 查看、修改或重置配置       |
+| `rename [paths...] 【选项】`          | 批量重命名                 |
 | `restore [--all] [--partial] [--yes]` | 按日志恢复                 |
-| `history [--all]`             | 查看日志                   |
-| `gui`                         | 启动图形界面               |
-| `version`                     | 显示版本                   |
-| `completion shell`            | 生成 shell 补全脚本        |
+| `history [--all]`                     | 查看日志                   |
+| `gui`                                 | 启动图形界面               |
+| `version`                             | 显示版本                   |
+| `completion shell`                    | 生成 shell 补全脚本        |
 
 ### `help [topic]`
 
@@ -821,4 +821,4 @@ pwsh scripts/build_nuitka.ps1
 
 ## 许可证
 
-Onomedit 使用 [MIT License](LICENSE)。
+Onomedit 使用 [GPL-3.0-or-later](LICENSE)。
