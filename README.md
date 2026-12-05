@@ -16,12 +16,13 @@ Onomedit 把待改名称写进临时文件，每行一个。你可以在记事�
 
 ### 使用 Windows 预编译程序
 
-从 [GitHub Releases](https://github.com/RepentStar/Onomedit/releases) 下载所需版本。两个版本都可直接运行，无需安装 Python 或额外的 GUI 依赖
+从 [GitHub Releases](https://github.com/RepentStar/Onomedit/releases) 下载所需版本。三个版本都可直接运行，无需安装 Python 或额外的 GUI 依赖
 
 | 文件               | 使用方式                                                 |
 | ------------------ | -------------------------------------------------------- |
-| `onomedit.exe`     | 双击打开 GUI，支持文件拖拽，也可在终端使用 CLI。         |
-| `onomedit-cli.exe` | 体积较小的纯命令行版本，在终端中以 `onomedit-cli` 运行。 |
+| `onomedit.exe`     | GUI + CLI 完整版，双击启动 GUI 时会附带一个控制台窗口    |
+| `onomedit-cli.exe` | 体积较小的纯命令行版本，在终端中以 `onomedit-cli` 运行   |
+| `onomedit-gui.exe` | 双击打开 GUI，不弹终端窗口，支持文件拖拽，但不支持命令行 |
 
 把下载的程序放进 `PATH` 中的目录，即可在任意终端调用。下文的命令以 `onomedit` 为例。Python 环境的安装步骤见[从源码运行](#从源码运行)
 
@@ -578,7 +579,7 @@ onomedit history --all    # 当前历史日志中的全部记录
 onomedit gui
 ```
 
-`onomedit.exe` 内置 GUI 和拖拽功能。从源码运行时，用 `uv sync --extra gui` 安装图形界面，需要拖拽时加上 `--extra dnd`
+`onomedit-gui.exe` 和 `onomedit.exe` 都内置 GUI 和拖拽功能。从源码运行时，用 `uv sync --extra gui` 安装图形界面，需要拖拽时加上 `--extra dnd`
 
 ### `version`
 
@@ -752,7 +753,7 @@ onomedit config set exclude.hidden false
 
 ### GUI 无法启动或无法拖拽
 
-发布版请使用完整版 `onomedit.exe`。从源码运行时，安装 GUI 和拖拽依赖后再启动
+发布版请使用完整版 `onomedit.exe` 或 `onomedit-gui.exe`。从源码运行时，安装 GUI 和拖拽依赖后再启动
 
 ```bash
 uv sync --extra gui --extra dnd
@@ -807,14 +808,19 @@ uv run python scripts/clipboard_check.py
 
 ### Windows 发布构建
 
-在 Windows 上使用 Nuitka 构建完整版
+在 Windows 上使用 Nuitka 构建发布版，默认产出全部三个版本
 
 ```powershell
 uv sync --extra gui --extra dnd --extra img
-pwsh scripts/build_nuitka.ps1
+pwsh scripts/build_nuitka.ps1              # 全部： full + cli + gui
+pwsh scripts/build_nuitka.ps1 -Target cli  # 只构建纯 cli 版
 ```
 
-入口是 [`scripts/nuitka_entry.py`](scripts/nuitka_entry.py)，产物为 `dist\onomedit.exe`
+| 目标   | 入口                                                         | 产物                    | 控制台 |
+| ------ | ------------------------------------------------------------ | ----------------------- | ------ |
+| `full` | [`scripts/nuitka_entry.py`](scripts/nuitka_entry.py)         | `dist\onomedit.exe`     | 有     |
+| `cli`  | [`scripts/nuitka_entry.py`](scripts/nuitka_entry.py)         | `dist\onomedit-cli.exe` | 有     |
+| `gui`  | [`scripts/nuitka_entry_gui.py`](scripts/nuitka_entry_gui.py) | `dist\onomedit-gui.exe` | 无     |
 
 ## 许可证
 
