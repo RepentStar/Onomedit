@@ -664,39 +664,21 @@ def test_restore_yes_skips_confirmation(
     assert not new.exists()
 
 
-@pytest.mark.parametrize("args", [["--yes"], ["--all", "--yes"]])
-def test_restore_yes_empty_log_keeps_original_summary(
+@pytest.mark.parametrize(
+    "args", [["--yes"], ["--all", "--yes"], [], ["--partial"]]
+)
+def test_restore_empty_stack_reports_nothing_to_restore(
     isolated_config, monkeypatch, capsys, args
 ):
     import onomedit.cli as cli_mod
 
     monkeypatch.setattr(
-        "builtins.input", lambda: pytest.fail("--yes must not read confirmation")
+        "builtins.input", lambda: pytest.fail("empty restore must not read confirmation")
     )
 
     assert cli_mod.main(["restore", *args]) == 0
     captured = capsys.readouterr()
-    assert captured.out == "恢复完成: 成功 0 / 失败 0 / 无变化 0 / 总计 0\n"
-    assert captured.err == ""
-
-
-@pytest.mark.parametrize(
-    ("response", "ending"),
-    [
-        ("", "已取消恢复"),
-        ("y\n", "恢复完成: 成功 0 / 失败 0 / 无变化 0 / 总计 0"),
-    ],
-)
-def test_restore_empty_log_still_confirms(
-    isolated_config, monkeypatch, capsys, response, ending
-):
-    import onomedit.cli as cli_mod
-
-    monkeypatch.setattr(cli_mod.sys, "stdin", io.StringIO(response))
-
-    assert cli_mod.main(["restore"]) == 0
-    captured = capsys.readouterr()
-    assert captured.out == f"本次将恢复 0 条记录\n确认执行恢复? [y/N] {ending}\n"
+    assert captured.out == "没有可恢复的记录\n"
     assert captured.err == ""
 
 
@@ -939,3 +921,103 @@ def test_restore_input_error_does_not_execute(
     assert captured.err == "错误: stdin failed\n"
     assert not old.exists()
     assert new.read_text(encoding="utf-8") == "content-0"
+
+
+def test_restore_two_sessions_then_empty_stack(tmp_path, isolated_config, capsys):
+    import onomedit.cli as cli_mod
+
+    _, first_old, _ = _restore_entry(tmp_path, 0)
+    _, second_old, _ = _restore_entry(tmp_path, 1)
+
+    assert cli_mod.main(["restore", "--yes"]) == 0
+    assert second_old.exists() and not first_old.exists()
+    assert cli_mod.main(["restore", "--yes"]) == 0
+    assert first_old.exists()
+    assert cli_mod.main(["restore", "--yes"]) == 0
+    assert capsys.readouterr().out.endswith("没有可恢复的记录\n")
+
+
+@pytest.mark.parametrize(
+    ("mode", "extra_args"),
+    [("sleep", []), ("exit", []), ("sleep", ["--multi-tab"])],
+)
+def test_rename_editor_timeouts_abort_and_clean_temp_file(
+    tmp_path, isolated_config, fake_editor, capsys, mode, extra_args
+):
+    import onomedit.cli as cli_mod
+
+    source = tmp_path / "source.txt"
+    source.write_text("original", encoding="utf-8")
+    temp_dir = tmp_path / "temp"
+    temp_dir.mkdir()
+    cfg = config_mod.default_config()
+    cfg.editor = fake_editor(mode, "0.3") if mode == "sleep" else fake_editor(mode)
+    cfg.editor_timeout = 0.02
+    cfg.temp_dir = str(temp_dir)
+    config_mod.save_config(cfg)
+
+    assert cli_mod.main(["rename", str(source), *extra_args]) == 1
+    assert "已中止" in capsys.readouterr().err
+    assert source.read_text(encoding="utf-8") == "original"
+    assert list(temp_dir.iterdir()) == []
+    assert not RenameLogger(config_mod.log_dir()).last_path.exists()
+
+
+def test_restore_partial_timeout_preserves_undo_and_cleans_temp_file(
+    tmp_path, isolated_config, fake_editor, capsys
+):
+    import onomedit.cli as cli_mod
+
+    log, old, new = _restore_entry(tmp_path, 0)
+    temp_dir = tmp_path / "temp"
+    temp_dir.mkdir()
+    cfg = config_mod.default_config()
+    cfg.editor = fake_editor("sleep", "0.3")
+    cfg.editor_timeout = 0.02
+    cfg.temp_dir = str(temp_dir)
+    config_mod.save_config(cfg)
+    undo_before = log.undo.read_bytes()
+    last_before = log.last_path.read_bytes()
+
+    assert cli_mod.main(["restore", "--partial"]) == 1
+    assert "已中止" in capsys.readouterr().err
+    assert not old.exists() and new.read_text(encoding="utf-8") == "content-0"
+    assert log.undo.read_bytes() == undo_before
+    assert log.last_path.read_bytes() == last_before
+    assert list(temp_dir.iterdir()) == []
+
+
+def test_restore_corrupt_undo_returns_error_without_moving(
+    tmp_path, isolated_config, capsys
+):
+    import onomedit.cli as cli_mod
+
+    log, old, new = _restore_entry(tmp_path, 0)
+    log.undo_path.write_text("not json", encoding="utf-8")
+
+    assert cli_mod.main(["restore", "--yes"]) == 1
+    assert "撤销状态文件格式损坏" in capsys.readouterr().err
+    assert not old.exists() and new.read_text(encoding="utf-8") == "content-0"
+
+
+def test_gui_restore_reports_empty_stack_and_state_errors(
+    tmp_path, isolated_config
+):
+    from onomedit.gui.app import MainWindow
+
+    class Status:
+        text = ""
+
+        def configure(self, **values):
+            self.text = values["text"]
+
+    window = MainWindow.__new__(MainWindow)
+    window._status = Status()
+    window._restore_last()
+    assert window._status.text == "没有可恢复的记录"
+
+    log = RenameLogger(config_mod.log_dir())
+    log.log_dir.mkdir(parents=True, exist_ok=True)
+    log.undo_path.write_text("invalid", encoding="utf-8")
+    window._restore_last()
+    assert window._status.text.startswith("错误: 撤销状态文件格式损坏")

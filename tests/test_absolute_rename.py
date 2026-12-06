@@ -799,6 +799,26 @@ def test_active_last_log_alias_does_not_get_truncated(tmp_path, cfg, edit):
     assert linked.samefile(log.last_path)
 
 
+@pytest.mark.parametrize("kind", ["undo", "lock", "temporary"])
+def test_active_undo_files_are_protected(tmp_path, cfg, edit, kind):
+    log = seed_log()
+    log.begin_session()
+    path = {
+        "undo": log.undo_path,
+        "lock": log.lock_path,
+        "temporary": log.log_dir / ".onomedit-undo-test",
+    }[kind]
+    if kind == "temporary":
+        write(path, "pending undo")
+    before = path.read_bytes()
+    edit(tmp_path / "target")
+
+    with pytest.raises(PipelineError, match="活动日志"):
+        RenamePipeline(cfg, absolute=True).run_editor_mode([str(path)])
+
+    assert path.read_bytes() == before
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX resolves '..' through symlinks")
 def test_source_dot_segments_preserve_directory_entry_identity(
     tmp_path, cfg, monkeypatch

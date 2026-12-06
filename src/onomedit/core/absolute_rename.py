@@ -80,7 +80,16 @@ def _protect_logs(log_dir: Path, moves: list[AbsoluteMove]) -> None:
     log_entries = set()
     if not log_parent.missing:
         log = RenameLogger(log_dir)
-        for path in log.last_path, log.history_path, log.error_path, log.identity_path:
+        paths = [
+            log.last_path,
+            log.history_path,
+            log.error_path,
+            log.identity_path,
+            log.undo_path,
+            log.lock_path,
+            *log_dir.glob(".onomedit-undo-*"),
+        ]
+        for path in paths:
             identity = entry_identity(str(path))
             if identity is not None:
                 log_entries.add(identity)

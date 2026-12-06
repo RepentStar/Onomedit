@@ -1,8 +1,13 @@
 """日志：记录、轮转、读取、恢复方向解析。"""
 
+import json
+import os
+from pathlib import Path
+
 import pytest
 
 from onomedit.core.logger import RenameLogger, parse_line
+from onomedit.core.undo import UndoStore, parse_state
 
 
 @pytest.fixture
@@ -84,3 +89,101 @@ def test_read_empty(logger):
 def test_missing_files_no_error(logger):
     assert logger.read_last() == []
     logger.record_error("x")  # 不崩
+
+
+def test_identity_matching_keeps_older_record_when_newer_identity_is_missing(
+    logger, tmp_path
+):
+    old_target = tmp_path / "old-target"
+    old_target.write_text("old", encoding="utf-8")
+    logger.begin_session()
+    logger.record("old-source", str(old_target))
+    logger.record("new-source", str(tmp_path / "missing-target"))
+
+    identities = logger.read_identities(logger.read_last())
+
+    assert identities[0] is not None
+    assert identities[1] is None
+
+
+@pytest.mark.parametrize("crash_point", ["clear", "cursor"])
+def test_begin_session_crash_retry_does_not_duplicate_archive(
+    logger, monkeypatch, crash_point
+):
+    logger.begin_session()
+    logger.record("a", "b")
+    if crash_point == "clear":
+        write_text = Path.write_text
+
+        def fail_clear(self, data, *args, **kwargs):
+            if self == logger.last_path and data == "":
+                raise OSError("simulated crash")
+            return write_text(self, data, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "write_text", fail_clear)
+    else:
+        save = UndoStore.save
+
+        def fail_final_cursor(self, state):
+            if state.cursor == "Last" and state.sessions:
+                raise OSError("simulated crash")
+            return save(self, state)
+
+        monkeypatch.setattr(UndoStore, "save", fail_final_cursor)
+
+    with pytest.raises(OSError, match="simulated crash"):
+        logger.begin_session()
+    assert logger.undo.load().cursor == 1
+
+    monkeypatch.undo()
+    logger.begin_session()
+
+    state = logger.undo.load()
+    assert state.cursor == "Last"
+    assert [session.id for session in state.sessions] == [1]
+    assert [entry.pair for entry in state.sessions[0].entries] == [("a", "b")]
+    assert logger.last_path.read_bytes() == b""
+
+
+def test_undo_atomic_save_failure_preserves_previous_state(logger, monkeypatch):
+    logger.begin_session()
+    logger.record("a", "b")
+    logger.begin_session()
+    before = logger.undo.read_bytes()
+    state = logger.undo.load()
+
+    def fail_replace(*_args):
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+    with pytest.raises(OSError, match="replace failed"):
+        logger.undo.save(state)
+
+    assert logger.undo.read_bytes() == before
+    assert list(logger.log_dir.glob(".onomedit-undo-*")) == []
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        {"version": 2, "next_session_id": 1, "cursor": "Last", "sessions": []},
+        {"version": 1, "next_session_id": 1, "cursor": 1, "sessions": []},
+        {
+            "version": 1,
+            "next_session_id": 2,
+            "cursor": "Last",
+            "sessions": [
+                {
+                    "id": 1,
+                    "entries": [
+                        {"id": 0, "old": "a", "new": "b", "identity": None},
+                        {"id": 0, "old": "c", "new": "d", "identity": None},
+                    ],
+                }
+            ],
+        },
+    ],
+)
+def test_undo_schema_rejects_invalid_state(state):
+    with pytest.raises(ValueError):
+        parse_state(json.dumps(state).encode("utf-8"))

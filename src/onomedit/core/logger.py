@@ -1,8 +1,4 @@
-"""日志与恢复：三份文件（全部历史/最近一次/错误），格式兼容原版。
-
-行格式：``旧路径<-->新路径``；解析时从右向左分割，避免路径内含分隔符。
-恢复方向恒为反向（新 → 旧），倒序执行避免改名链依赖冲突。
-"""
+"""日志与恢复：兼容正向文本日志，并持久化逐级撤销状态。"""
 
 from __future__ import annotations
 
@@ -11,7 +7,17 @@ import os
 import stat
 from pathlib import Path
 
-SEPARATOR = "<-->"
+from onomedit.core.undo import (
+    SEPARATOR,
+    EntryRef,
+    RestoreGroup,
+    RestoreSnapshot,
+    UndoEntry,
+    UndoSession,
+    UndoStore,
+    read_optional,
+)
+from onomedit.i18n import tr
 
 # 历史日志轮转阈值（字节）
 ROTATE_BYTES = 1024 * 1024
@@ -34,13 +40,32 @@ class RenameLogger:
         self.last_path = self.log_dir / "last.log"
         self.error_path = self.log_dir / "error.log"
         self.identity_path = self.log_dir / "identity.jsonl"
+        self.undo = UndoStore(self.log_dir)
+        self.undo_path = self.undo.path
+        self.lock_path = self.undo.lock_path
         self._session_open = False
 
+    def operation_lock(self):
+        return self.undo.lock()
+
     def begin_session(self) -> None:
-        """开始一次重命名会话：清空"最近一次"日志。"""
-        self.log_dir.mkdir(parents=True, exist_ok=True)
-        self.last_path.write_text("", encoding="utf-8")
-        self._session_open = True
+        """开始一次重命名会话：幂等归档旧会话并清空最近一次日志。"""
+        with self.operation_lock():
+            state = self.undo.load()
+            last_bytes = read_optional(self.last_path)
+            had_undo = self.undo.read_bytes() is not None
+            if state.cursor == "Last" and last_bytes:
+                pairs = self._parse_pairs(last_bytes)
+                session = self._new_session(state, pairs, read_optional(self.identity_path))
+                state.sessions.append(session)
+                state.cursor = session.id
+                self.undo.save(state)
+                had_undo = True
+            self.last_path.write_text("", encoding="utf-8")
+            if had_undo or state.cursor != "Last":
+                state.cursor = "Last"
+                self.undo.save(state)
+            self._session_open = True
 
     def record(self, old: str, new: str) -> None:
         """记录一次成功重命名（追加历史 + 最近一次）。"""
@@ -78,28 +103,38 @@ class RenameLogger:
     def read_identities(
         self, pairs: list[tuple[str, str]]
     ) -> list[tuple[int, int, int, int] | None]:
-        """Match identities to the newest corresponding occurrences in a pair list."""
-        if not self.identity_path.exists():
+        return self._identities_from_bytes(pairs, read_optional(self.identity_path))
+
+    @staticmethod
+    def _identities_from_bytes(
+        pairs: list[tuple[str, str]], data: bytes | None
+    ) -> list[tuple[int, int, int, int] | None]:
+        if data is None:
             return [None] * len(pairs)
-        records = []
         try:
-            for line in self.identity_path.read_text(encoding="utf-8").splitlines():
+            contents = data.decode("utf-8")
+            records = []
+            for line in contents.splitlines():
                 value = json.loads(line)
                 if value.get("version") == 1:
-                    records.append(
-                        (value.get("old"), value.get("new"), tuple(value["identity"]))
-                    )
-        except (OSError, UnicodeDecodeError, ValueError, TypeError, KeyError):
+                    identity = tuple(value["identity"])
+                    if len(identity) != 4 or not all(
+                        isinstance(part, int) and not isinstance(part, bool)
+                        for part in identity
+                    ):
+                        raise ValueError("invalid identity")
+                    records.append((value.get("old"), value.get("new"), identity))
+        except (UnicodeDecodeError, ValueError, TypeError, KeyError):
             return [None] * len(pairs)
         found = [None] * len(pairs)
-        cursor = len(records) - 1
+        cursor = len(records)
         for index in range(len(pairs) - 1, -1, -1):
             old, new = pairs[index]
-            while cursor >= 0:
-                record_old, record_new, identity = records[cursor]
-                cursor -= 1
+            for position in range(cursor - 1, -1, -1):
+                record_old, record_new, identity = records[position]
                 if (record_old, record_new) == (old, new):
                     found[index] = identity
+                    cursor = position
                     break
         return found
 
@@ -111,6 +146,125 @@ class RenameLogger:
 
     def read_history(self) -> list[tuple[str, str]]:
         return self._read_pairs(self.history_path)
+
+    def restore_snapshot(self, all_history: bool = False) -> RestoreSnapshot:
+        with self.operation_lock():
+            return self._restore_snapshot(all_history)
+
+    def _restore_snapshot(self, all_history: bool) -> RestoreSnapshot:
+        undo_bytes = self.undo.read_bytes()
+        state = self.undo.load()
+        legacy_history = all_history and not undo_bytes
+        journal_path = self.history_path if legacy_history else self.last_path
+        journal_bytes = read_optional(journal_path)
+        identity_bytes = read_optional(self.identity_path)
+        groups: list[RestoreGroup] = []
+
+        if legacy_history:
+            entries = self._entries(self._parse_pairs(journal_bytes), identity_bytes)
+            if entries:
+                groups.append(RestoreGroup(None, "history", entries))
+        elif all_history:
+            for session in state.sessions:
+                if session.entries:
+                    groups.append(RestoreGroup(session.id, None, tuple(session.entries)))
+            if state.cursor == "Last":
+                entries = self._entries(self._parse_pairs(journal_bytes), identity_bytes)
+                if entries:
+                    groups.append(RestoreGroup(None, "last", entries))
+        elif state.cursor == "Last":
+            entries = self._entries(self._parse_pairs(journal_bytes), identity_bytes)
+            if entries:
+                groups.append(RestoreGroup(None, "last", entries))
+            else:
+                for session in reversed(state.sessions):
+                    if session.entries:
+                        groups.append(RestoreGroup(session.id, None, tuple(session.entries)))
+                        break
+        elif state.cursor == "Done":
+            pass
+        else:
+            session = state.session(state.cursor)
+            if session.entries:
+                groups.append(RestoreGroup(session.id, None, tuple(session.entries)))
+
+        return RestoreSnapshot(
+            tuple(groups),
+            all_history,
+            journal_bytes,
+            identity_bytes,
+            undo_bytes,
+        )
+
+    def _verify_restore_snapshot(self, snapshot: RestoreSnapshot) -> None:
+        legacy_history = snapshot.all_history and not snapshot.undo_bytes
+        journal_path = self.history_path if legacy_history else self.last_path
+        if (
+            read_optional(journal_path) != snapshot.journal_bytes
+            or read_optional(self.identity_path) != snapshot.identity_bytes
+            or self.undo.read_bytes() != snapshot.undo_bytes
+        ):
+            raise ValueError(tr("恢复日志已变化，请重新检查并确认"))
+
+    def _materialize_restore(self, snapshot: RestoreSnapshot) -> list[RestoreGroup]:
+        state = self.undo.load()
+        materialized = []
+        for group in snapshot.groups:
+            session_id = group.session_id
+            if session_id is None:
+                session_id = state.next_session_id
+                state.next_session_id += 1
+                state.sessions.append(UndoSession(session_id, list(group.entries)))
+            else:
+                state.session(session_id)
+            materialized.append(RestoreGroup(session_id, None, group.entries))
+        if materialized:
+            state.cursor = materialized[-1].session_id
+            self.undo.save(state)
+        return materialized
+
+    def _consume_restore(self, ref: EntryRef) -> None:
+        state = self.undo.load()
+        session = state.session(ref.session_id)
+        remaining = [entry for entry in session.entries if entry.id != ref.entry_id]
+        if len(remaining) == len(session.entries):
+            raise ValueError(tr("恢复记录与撤销状态不匹配"))
+        session.entries = remaining
+        if remaining:
+            state.cursor = ref.session_id
+        else:
+            state.sessions.remove(session)
+            state.cursor = state.sessions[-1].id if state.sessions else "Done"
+        self.undo.save(state)
+
+    def _new_session(
+        self,
+        state,
+        pairs: list[tuple[str, str]],
+        identity_bytes: bytes | None,
+    ) -> UndoSession:
+        session_id = state.next_session_id
+        state.next_session_id += 1
+        return UndoSession(session_id, list(self._entries(pairs, identity_bytes)))
+
+    def _entries(
+        self, pairs: list[tuple[str, str]], identity_bytes: bytes | None
+    ) -> tuple[UndoEntry, ...]:
+        identities = self._identities_from_bytes(pairs, identity_bytes)
+        return tuple(
+            UndoEntry(index, old, new, identity)
+            for index, ((old, new), identity) in enumerate(zip(pairs, identities))
+        )
+
+    @staticmethod
+    def _parse_pairs(data: bytes | None) -> list[tuple[str, str]]:
+        if not data:
+            return []
+        try:
+            lines = data.decode("utf-8").splitlines()
+        except UnicodeDecodeError as exc:
+            raise ValueError(tr("恢复日志必须使用 UTF-8 编码")) from exc
+        return [parse_line(line) for line in lines if line]
 
     def _append(self, path: Path, text: str) -> None:
         with open(path, "a", encoding="utf-8") as f:

@@ -7,6 +7,7 @@ import pytest
 from conftest import fake_editor_cmd
 
 from onomedit.core import editor, tempfile_mgr
+from onomedit.core.editor import EditorTimeoutError
 
 
 def _write(tmp_path, name="names.txt", content="line1\n"):
@@ -105,28 +106,34 @@ def test_launcher_type_triggers_poll_and_save(tmp_path):
     assert tempfile_mgr.changed(sig, tempfile_mgr.signature(p))  # 轮询捕获保存
 
 
-def test_launcher_type_timeout_continues(tmp_path):
-    """启动器型超时：轮询等待超时后继续（不抛异常）。"""
+def test_launcher_type_timeout_aborts(tmp_path):
+    """启动器型超时：轮询等待超时后中止。"""
     p = _write(tmp_path)
     sig = tempfile_mgr.signature(p)
     cmd = fake_editor_cmd("launcher")  # 退出且不改文件
     statuses = []
-    editor.launch_and_wait(cmd, p, sig, timeout=0.8, on_status=statuses.append)
+    with pytest.raises(EditorTimeoutError) as exc_info:
+        editor.launch_and_wait(cmd, p, sig, timeout=0.8, on_status=statuses.append)
+    assert not tempfile_mgr.changed(sig, tempfile_mgr.signature(p))
     assert any("启动器" in s for s in statuses)
-    assert any("超时" in s for s in statuses)
+    assert any("等待保存超时" in s and "已中止" in s for s in statuses)
+    assert "等待保存超时" in str(exc_info.value)
+    assert "已中止" in str(exc_info.value)
 
 
-def test_running_editor_timeout_continues(tmp_path):
-    """编辑器进程持续存活：达到总等待超时后按当前内容继续。"""
+def test_running_editor_timeout_aborts(tmp_path):
+    """编辑器进程持续存活：达到总等待超时后中止。"""
     p = _write(tmp_path)
     sig = tempfile_mgr.signature(p)
     statuses = []
     cmd = fake_editor_cmd("sleep", "0.5")
 
-    editor.launch_and_wait(cmd, p, sig, timeout=0.15, on_status=statuses.append)
+    with pytest.raises(EditorTimeoutError) as exc_info:
+        editor.launch_and_wait(cmd, p, sig, timeout=0.15, on_status=statuses.append)
 
     assert not tempfile_mgr.changed(sig, tempfile_mgr.signature(p))
     assert any("等待编辑器超时" in status for status in statuses)
+    assert "已中止" in str(exc_info.value)
 
 
 def test_multi_tab_polls_save(tmp_path):
@@ -138,20 +145,27 @@ def test_multi_tab_polls_save(tmp_path):
     assert tempfile_mgr.changed(sig, tempfile_mgr.signature(p))
 
 
-def test_multi_tab_timeout_continues(tmp_path):
+def test_multi_tab_timeout_aborts(tmp_path):
     p = _write(tmp_path)
     sig = tempfile_mgr.signature(p)
+    statuses = []
     cmd = fake_editor_cmd("launcher")
-    editor.launch_and_wait(cmd, p, sig, multi_tab=True, timeout=0.5)
-    # 不抛异常即通过
+    with pytest.raises(EditorTimeoutError) as exc_info:
+        editor.launch_and_wait(
+            cmd, p, sig, multi_tab=True, timeout=0.5, on_status=statuses.append
+        )
+    assert not tempfile_mgr.changed(sig, tempfile_mgr.signature(p))
+    assert any("等待保存超时" in status for status in statuses)
+    assert "已中止" in str(exc_info.value)
 
 
 def test_status_callback_receives_messages(tmp_path):
     p = _write(tmp_path)
     sig = tempfile_mgr.signature(p)
     messages = []
-    cmd = fake_editor_cmd("launcher")
+    cmd = fake_editor_cmd("save")
     editor.launch_and_wait(
-        cmd, p, sig, multi_tab=True, timeout=0.5, on_status=messages.append
+        cmd, p, sig, multi_tab=True, timeout=5, on_status=messages.append
     )
-    assert messages  # 多标签模式启动时有状态提示
+    assert tempfile_mgr.changed(sig, tempfile_mgr.signature(p))
+    assert any("多标签模式" in message for message in messages)

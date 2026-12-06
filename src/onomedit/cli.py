@@ -176,7 +176,7 @@ def _register_rename_parser(sub) -> None:
     p_rename.add_argument(
         "--multi-tab", action="store_true", help=tr("多标签编辑器：直接轮询等保存")
     )
-    p_rename.add_argument("--timeout", type=float, help=tr("编辑器等待超时（秒）"))
+    p_rename.add_argument("--timeout", type=float, help=tr("编辑器等待超时（秒），超时中止"))
     p_rename.add_argument(
         "--sort-by",
         choices=collection.SORT_BY_CHOICES,
@@ -236,16 +236,16 @@ def _register_restore_history_parsers(sub) -> None:
         "restore",
         help=tr("恢复重命名"),
         description=choose(
-            "按日志反向恢复：默认恢复最近一次；--all 恢复全部历史；--partial 在编辑器中筛选日志行。\n"
+            "按会话逐级恢复：默认恢复当前会话；--all 恢复全部剩余会话；--partial 筛选当前会话。\n"
             "无参数和 --all 在执行前显示条数并请求 [y/N] 确认；--yes 跳过确认。",
-            "Restore renames from the log. Use --all for all history or --partial to filter entries in an editor.\n"
+            "Restore one session at a time. Use --all for all remaining sessions or --partial to filter the current session.\n"
             "Default and --all modes show the entry count and ask for [y/N] confirmation; --yes skips confirmation.",
         ),
         epilog="示例:\n  onomedit restore\n  onomedit restore --all\n  onomedit restore --partial\n  onomedit restore --all --yes",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         add_help=False,
     )
-    p_restore.add_argument("--all", action="store_true", help=tr("恢复全部历史"))
+    p_restore.add_argument("--all", action="store_true", help=tr("恢复全部剩余撤销记录"))
     p_restore.add_argument(
         "--partial", action="store_true", help=tr("恢复部分（编辑器筛选日志行）")
     )
@@ -505,21 +505,25 @@ def _cmd_rename(args) -> int:
 def _cmd_restore(args) -> int:
     cfg = config_mod.load_config()
     log = RenameLogger(config_mod.log_dir())
+    try:
+        snapshot = log.restore_snapshot(all_history=args.all and not args.partial)
+    except (OSError, ValueError) as e:
+        print(tr("错误: {error}", error=e), file=sys.stderr)
+        return 1
+    if not snapshot.entries:
+        print(tr("没有可恢复的记录"))
+        return 0
     if args.partial:
-        return _restore_partial(log, cfg)
+        return _restore_partial(log, cfg, snapshot)
     if not args.yes:
-        status = _confirm_restore(log, args.all)
+        status = _confirm_restore(snapshot)
         if status is not None:
             return status
-    return _restore_and_report(log, all_history=args.all)
+    return _restore_and_report(log, snapshot=snapshot)
 
 
-def _restore_partial(log: RenameLogger, cfg: config_mod.Config) -> int:
-    pairs = log.read_last()
-    if not pairs:
-        print(tr("没有可恢复的记录（最近一次日志为空）"), file=sys.stderr)
-        return 1
-    lines = [f"{old}{SEPARATOR}{new}" for old, new in pairs]
+def _restore_partial(log: RenameLogger, cfg: config_mod.Config, snapshot) -> int:
+    lines = [f"{old}{SEPARATOR}{new}" for old, new in snapshot.pairs]
     temp_dir = cfg.temp_dir or None
     import tempfile as _tempfile
 
@@ -538,13 +542,17 @@ def _restore_partial(log: RenameLogger, cfg: config_mod.Config) -> int:
             return 1
         sig = tempfile_mgr.signature(path)
         print(tr("请在编辑器中删去不想恢复的行，保存后退出…（{path}）", path=path))
-        editor.launch_and_wait(
-            cfg.editor,
-            path,
-            sig,
-            multi_tab=cfg.multi_tab,
-            timeout=cfg.editor_timeout,
-        )
+        try:
+            editor.launch_and_wait(
+                cfg.editor,
+                path,
+                sig,
+                multi_tab=cfg.multi_tab,
+                timeout=cfg.editor_timeout,
+            )
+        except editor.EditorTimeoutError as e:
+            print(tr("错误: {error}", error=e), file=sys.stderr)
+            return 1
         try:
             kept = tempfile_mgr.read_filtered_lines(path, len(lines))
             available = Counter(lines)
@@ -562,12 +570,11 @@ def _restore_partial(log: RenameLogger, cfg: config_mod.Config) -> int:
             os.unlink(path)
         except OSError:
             pass
-    return _restore_and_report(log, partial_lines=kept)
+    return _restore_and_report(log, snapshot=snapshot, partial_lines=kept)
 
 
-def _confirm_restore(log: RenameLogger, all_history: bool) -> int | None:
-    pending = log.read_history() if all_history else log.read_last()
-    print(tr("本次将恢复 {count} 条记录", count=len(pending)))
+def _confirm_restore(snapshot) -> int | None:
+    print(tr("本次将恢复 {count} 条记录", count=len(snapshot.entries)))
     try:
         print(tr("确认执行恢复? [y/N] "), end="", flush=True)
         response = input()
@@ -585,7 +592,7 @@ def _confirm_restore(log: RenameLogger, all_history: bool) -> int | None:
 def _restore_and_report(log: RenameLogger, **options) -> int:
     try:
         result = restore(log, **options)
-    except PipelineError as e:
+    except (PipelineError, OSError, ValueError) as e:
         print(tr("错误: {error}", error=e), file=sys.stderr)
         return 1
     print(

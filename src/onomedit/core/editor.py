@@ -31,7 +31,11 @@ FOCUS_TIMEOUT = 5.0
 
 
 class EditorError(RuntimeError):
-    """编辑器命令无法启动。"""
+    """编辑器命令无法启动或等待编辑器失败。"""
+
+
+class EditorTimeoutError(EditorError):
+    """等待编辑器或文件保存超时。"""
 
 
 def split_command(cmd: str) -> list[str]:
@@ -126,28 +130,29 @@ def launch_and_wait(
                 sig, tempfile_mgr.signature(temp_path)
             ):
                 # 快速退出且文件未修改 → 启动器型：轮询等待用户保存
-                status(tr("检测到启动器型编辑器，等待文件保存（超时后放弃）…"))
+                status(tr("检测到启动器型编辑器，等待文件保存（超时后中止）…"))
                 _poll_save(temp_path, sig, timeout, status)
             return  # 文件已保存或进程存活较久后退出 → 正常继续
         if time.monotonic() - start > timeout:
-            status(
-                tr(
-                    "等待编辑器超时（{timeout}s），按当前内容继续",
-                    timeout=f"{timeout:.0f}",
-                )
+            message = tr(
+                "等待编辑器超时（{timeout}s），已中止",
+                timeout=f"{timeout:.0f}",
             )
-            return
+            status(message)
+            raise EditorTimeoutError(message)
         time.sleep(PROCESS_POLL_INTERVAL)
 
 
 def _poll_save(temp_path, sig, timeout: float, status) -> None:
-    """轮询等待临时文件被修改（用户保存）；超时后放弃。"""
+    """轮询等待临时文件被修改（用户保存）；超时后中止。"""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if tempfile_mgr.changed(sig, tempfile_mgr.signature(temp_path)):
             return
         time.sleep(POLL_INTERVAL)
-    status(tr("等待保存超时，继续处理"))
+    message = tr("等待保存超时，已中止")
+    status(message)
+    raise EditorTimeoutError(message)
 
 
 def _focus_editor_window(pid: int) -> None:

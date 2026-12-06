@@ -1,6 +1,7 @@
 """重命名主流程：编辑器拉起/不拉起、规则与环境变量、行数校验、恢复、冲突处理。"""
 
 import os
+from pathlib import Path
 
 import pytest
 from conftest import fake_editor_cmd
@@ -20,6 +21,7 @@ from onomedit.core.pipeline import (
     restore,
 )
 from onomedit.core.rules import Rule
+from onomedit.core.undo import SEPARATOR
 
 
 def _make_files(tmp_path, names=("a.txt", "b.txt", "c.txt")):
@@ -55,6 +57,27 @@ def test_full_flow_editor_save(tmp_path, isolated_config):
     # 日志写入（隔离配置目录）
     log = RenameLogger(config_mod.log_dir())
     assert log.read_last() == [(str(tmp_path / "a.txt"), str(tmp_path / "renamed.txt"))]
+
+
+def test_full_flow_editor_save_with_utf8_bom(tmp_path, isolated_config, monkeypatch):
+    def save_with_bom(_command, path, _signature, **_kwargs):
+        with open(path, encoding="utf-8") as source:
+            lines = source.read().splitlines()
+        lines[0] = "旅行-001"
+        with open(path, "w", encoding="utf-8-sig", newline="\n") as target:
+            target.write("\n".join(lines) + "\n")
+
+    monkeypatch.setattr("onomedit.core.editor.launch_and_wait", save_with_bom)
+    source = tmp_path / "photo-a.jpg"
+    source.write_text("content", encoding="utf-8")
+    cfg = _cfg(tmp_path, editor="unused")
+
+    outcome = RenamePipeline(cfg).run_editor_mode([str(source)])
+
+    target = tmp_path / "旅行-001.jpg"
+    assert outcome.result.success == [(str(source), str(target))]
+    assert target.read_text(encoding="utf-8") == "content"
+    assert not source.exists()
 
 
 def test_full_flow_no_editor_applies_rules(tmp_path, isolated_config):
@@ -125,7 +148,11 @@ def test_stem_rule_preserves_dotted_directory_name(tmp_path, isolated_config):
 def test_editor_exit_without_change_noop(tmp_path, isolated_config):
     """仅编辑器语义：编辑器未修改（退出）→ 全部无变化。"""
     paths = _make_files(tmp_path)
-    cfg = _cfg(tmp_path, editor=fake_editor_cmd("exit"))
+    cfg = _cfg(
+        tmp_path,
+        editor=fake_editor_cmd("sleep", "2.1"),
+        editor_timeout=5.0,
+    )
     outcome = RenamePipeline(cfg).run_editor_mode(paths)
     assert len(outcome.result.success) == 0
     assert len(outcome.result.skipped) == 3  # 3 个文件都无变化
@@ -164,6 +191,23 @@ def test_line_count_mismatch_aborts(tmp_path, isolated_config):
     assert (tmp_path / "a.txt").exists()
     assert (tmp_path / "b.txt").exists()
     assert (tmp_path / "c.txt").exists()
+
+
+def test_read_lines_strips_utf8_bom(tmp_path):
+    names = tmp_path / "names.txt"
+    names.write_text("旅行-001\nplain\n", encoding="utf-8-sig")
+
+    assert tempfile_mgr.read_lines(names, 2) == ["旅行-001", "plain"]
+
+
+def test_read_filtered_lines_strips_utf8_bom(tmp_path):
+    names = tmp_path / "filtered.txt"
+    names.write_text("old.txt<-->new.txt\na.txt<-->b.txt\n", encoding="utf-8-sig")
+
+    assert tempfile_mgr.read_filtered_lines(names, 2) == [
+        "old.txt<-->new.txt",
+        "a.txt<-->b.txt",
+    ]
 
 
 def test_dry_run_does_not_rename(tmp_path, isolated_config):
@@ -564,6 +608,17 @@ def test_sanitize_applied_in_plan(tmp_path, isolated_config):
     assert (tmp_path / "_con.txt").exists()
 
 
+def test_stem_sanitize_strips_trailing_dot_space_before_extension(tmp_path):
+    source = tmp_path / "photo-a.jpg"
+    item = PathItem(source, is_dir=False)
+    edited = item.with_field("stem", " trail.  ")
+    cfg = _cfg(tmp_path, path_type="stem")
+
+    pairs = RenamePipeline(cfg).plan([item], [edited])
+
+    assert pairs == [(str(source), str(tmp_path / "trail.jpg"))]
+
+
 def test_sort_by_mtime_orders_prepared_items(tmp_path, isolated_config):
     """sort_by 配置作用于 prepare 收集顺序（写入临时文件即排序后顺序）。"""
     a = tmp_path / "a.txt"
@@ -675,3 +730,222 @@ def test_prepare_dedupes_nested_subdir_expand(tmp_path, isolated_config):
     fulls = [i.full for i in items]
     assert len(fulls) == len(set(fulls))  # 无重复
     assert fulls.count(str(folder / "sub" / "b.txt")) == 1
+
+
+def _rename_one(log, old, new, content="content"):
+    old.write_text(content, encoding="utf-8")
+    result = Renamer(log=log).run([(str(old), str(new))])
+    assert result.success == [(str(old), str(new))]
+
+
+def test_restore_walks_sessions_backwards_without_touching_forward_logs(tmp_path):
+    log = RenameLogger(tmp_path / "logs")
+    first, middle, last = (tmp_path / name for name in ("a", "b", "c"))
+    log.begin_session()
+    _rename_one(log, first, middle, "first")
+    log.begin_session()
+    _rename_one(log, middle, last, "second")
+    before = tuple(
+        path.read_bytes()
+        for path in (log.last_path, log.history_path, log.identity_path)
+    )
+
+    assert restore(log).success == [(str(last), str(middle))]
+    assert middle.read_text(encoding="utf-8") == "second"
+    assert restore(log).success == [(str(middle), str(first))]
+    assert first.read_text(encoding="utf-8") == "second"
+    assert restore(log).total == 0
+    assert log.undo.load().cursor == "Done"
+    assert tuple(
+        path.read_bytes()
+        for path in (log.last_path, log.history_path, log.identity_path)
+    ) == before
+
+
+def test_empty_rename_session_does_not_hide_previous_session(tmp_path):
+    log = RenameLogger(tmp_path / "logs")
+    old, new = tmp_path / "old", tmp_path / "new"
+    log.begin_session()
+    _rename_one(log, old, new)
+    log.begin_session()
+
+    result = restore(log)
+
+    assert result.success == [(str(new), str(old))]
+    assert old.exists() and not new.exists()
+
+
+def test_partial_restore_keeps_unselected_entries_and_empty_selection_is_noop(tmp_path):
+    log = RenameLogger(tmp_path / "logs")
+    first_old, first_new = tmp_path / "a", tmp_path / "a-new"
+    second_old, second_new = tmp_path / "b", tmp_path / "b-new"
+    log.begin_session()
+    _rename_one(log, first_old, first_new)
+    _rename_one(log, second_old, second_new)
+
+    empty = restore(log, partial_lines=[])
+    assert empty.total == 0
+    assert not log.undo_path.exists()
+    selected = f"{second_old}{SEPARATOR}{second_new}"
+    result = restore(log, partial_lines=[selected])
+
+    assert result.success == [(str(second_new), str(second_old))]
+    state = log.undo.load()
+    assert [entry.pair for entry in state.sessions[0].entries] == [
+        (str(first_old), str(first_new))
+    ]
+    assert first_new.exists() and not first_old.exists()
+    assert restore(log).success == [(str(first_new), str(first_old))]
+
+
+def test_restore_consumes_successes_and_retries_only_failed_entries(
+    tmp_path, monkeypatch
+):
+    log = RenameLogger(tmp_path / "logs")
+    first_old, first_new = tmp_path / "a", tmp_path / "a-new"
+    second_old, second_new = tmp_path / "b", tmp_path / "b-new"
+    log.begin_session()
+    _rename_one(log, first_old, first_new)
+    _rename_one(log, second_old, second_new)
+    move_available = Renamer._move_available
+    failed = False
+
+    def fail_first_source_once(old, target):
+        nonlocal failed
+        if old == str(first_new) and not failed:
+            failed = True
+            raise OSError("simulated move failure")
+        return move_available(old, target)
+
+    monkeypatch.setattr(
+        Renamer, "_move_available", staticmethod(fail_first_source_once)
+    )
+
+    result = restore(log)
+
+    assert result.success == [(str(second_new), str(second_old))]
+    assert [(old, new) for old, new, _ in result.failed] == [
+        (str(first_new), str(first_old))
+    ]
+    state = log.undo.load()
+    assert [entry.pair for entry in state.sessions[0].entries] == [
+        (str(first_old), str(first_new))
+    ]
+    monkeypatch.undo()
+    assert restore(log).success == [(str(first_new), str(first_old))]
+    assert log.undo.load().cursor == "Done"
+
+
+def test_restore_all_stops_at_failed_session_then_resumes_remaining(
+    tmp_path, monkeypatch
+):
+    log = RenameLogger(tmp_path / "logs")
+    paths = {name: tmp_path / name for name in ("a", "b", "c", "d", "e", "f")}
+    log.begin_session()
+    _rename_one(log, paths["a"], paths["b"])
+    log.begin_session()
+    _rename_one(log, paths["c"], paths["d"])
+    _rename_one(log, paths["e"], paths["f"])
+    move_available = Renamer._move_available
+    failed = False
+
+    def fail_latest_first_entry_once(old, target):
+        nonlocal failed
+        if old == str(paths["d"]) and not failed:
+            failed = True
+            raise OSError("simulated move failure")
+        return move_available(old, target)
+
+    monkeypatch.setattr(
+        Renamer, "_move_available", staticmethod(fail_latest_first_entry_once)
+    )
+
+    result = restore(log, all_history=True)
+
+    assert result.success == [(str(paths["f"]), str(paths["e"]))]
+    assert len(result.failed) == 1
+    assert paths["b"].exists() and not paths["a"].exists()
+    state = log.undo.load()
+    assert [len(session.entries) for session in state.sessions] == [1, 1]
+    monkeypatch.undo()
+    assert len(restore(log, all_history=True).success) == 2
+    assert paths["a"].exists() and paths["c"].exists()
+    assert log.undo.load().cursor == "Done"
+
+
+def test_restore_cycle_and_duplicate_noop_consume_stable_entry_ids(tmp_path):
+    log = RenameLogger(tmp_path / "logs")
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.write_text("A", encoding="utf-8")
+    b.write_text("B", encoding="utf-8")
+    log.begin_session()
+    assert len(Renamer(log=log).run([(str(a), str(b)), (str(b), str(a))]).success) == 2
+
+    result = restore(log)
+
+    assert len(result.success) == 2
+    assert a.read_text(encoding="utf-8") == "A"
+    assert b.read_text(encoding="utf-8") == "B"
+    log.begin_session()
+    log.record(str(a), str(a))
+    log.record(str(a), str(a))
+    result = restore(log)
+    assert result.skipped == [str(a), str(a)]
+    assert log.undo.load().cursor == "Done"
+
+
+def test_restore_rejects_changed_snapshot_before_moving(tmp_path):
+    log = RenameLogger(tmp_path / "logs")
+    old, new = tmp_path / "old", tmp_path / "new"
+    log.begin_session()
+    _rename_one(log, old, new)
+    snapshot = log.restore_snapshot()
+    log.record("another-old", "another-new")
+
+    with pytest.raises(ValueError, match="恢复日志已变化"):
+        restore(log, snapshot=snapshot)
+
+    assert new.exists() and not old.exists()
+    assert len(log.restore_snapshot().entries) == 2
+
+
+def test_legacy_last_and_history_import_only_once(tmp_path):
+    log = RenameLogger(tmp_path / "logs")
+    log.log_dir.mkdir()
+    old, new = tmp_path / "old", tmp_path / "new"
+    new.write_text("content", encoding="utf-8")
+    last_bytes = f"{old}{SEPARATOR}{new}\n".encode("utf-8")
+    log.last_path.write_bytes(last_bytes)
+
+    result = restore(log)
+    assert result.success == [(str(new), str(old))]
+    assert result.identity_warnings
+    assert log.last_path.read_bytes() == last_bytes
+    assert restore(log).total == 0
+
+    second_old, second_new = tmp_path / "old2", tmp_path / "new2"
+    second_new.write_text("content2", encoding="utf-8")
+    history_bytes = f"{second_old}{SEPARATOR}{second_new}\n".encode("utf-8")
+    log.history_path.write_bytes(history_bytes)
+    log.undo_path.unlink()
+    result = restore(log, all_history=True)
+    assert result.success == [(str(second_new), str(second_old))]
+    assert log.history_path.read_bytes() == history_bytes
+    assert restore(log, all_history=True).total == 0
+
+
+def test_restore_uses_actual_numbered_target_when_consuming_entry(tmp_path):
+    log = RenameLogger(tmp_path / "logs")
+    old, occupied = tmp_path / "old", tmp_path / "target"
+    old.write_text("tracked", encoding="utf-8")
+    occupied.write_text("occupied", encoding="utf-8")
+    log.begin_session()
+    result = Renamer(log=log).run([(str(old), str(occupied))])
+    actual = Path(result.success[0][1])
+
+    restored = restore(log)
+
+    assert restored.success == [(str(actual), str(old))]
+    assert old.read_text(encoding="utf-8") == "tracked"
+    assert occupied.read_text(encoding="utf-8") == "occupied"
+    assert log.undo.load().cursor == "Done"

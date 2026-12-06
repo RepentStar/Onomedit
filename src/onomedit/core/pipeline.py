@@ -18,8 +18,9 @@ from onomedit.core.absolute_path import (
     validate_target,
 )
 from onomedit.core.absolute_rename import AbsoluteRenamer, build_absolute_moves
-from onomedit.core.logger import RenameLogger, parse_line
+from onomedit.core.logger import RenameLogger
 from onomedit.core.pathitem import PathItem
+from onomedit.core.undo import EntryRef, RestoreSnapshot, partial_indexes
 from onomedit.i18n import tr
 from onomedit.utils import safename
 
@@ -140,6 +141,14 @@ def diff_text(a: str, b: str) -> str:
     return "".join(parts)
 
 
+@dataclass
+class _WorkItem:
+    old: str
+    new: str
+    ref: EntryRef | None
+    expected: tuple[int, int, int, int] | None
+
+
 class Renamer:
     """批量重命名执行器：目标重复预检、真冲突序号化、链/环两阶段解环、单文件失败不中断。"""
 
@@ -147,52 +156,90 @@ class Renamer:
         self,
         log: RenameLogger | None = None,
         expected_sources: dict[str, tuple[int, int, int, int]] | None = None,
+        *,
+        restore_mode: bool = False,
     ):
         self.log = log
         self.result = RenameResult()
-        self._pending: dict[str, str] = {}
+        self._pending: dict[str, _WorkItem] = {}
         self._removed: set[str] = set()
-        self._moved: dict[str, tuple[str, str]] = {}
+        self._moved: dict[str, _WorkItem] = {}
         self._tmp_seq = 0
+        self._restore_mode = restore_mode
         self._expected_sources = {
             path: list(identities)
             for path, identities in (expected_sources or {}).items()
         }
 
-    def run(self, pairs: list[tuple[str, str]]) -> RenameResult:
+    def run(
+        self,
+        pairs: list[tuple[str, str]],
+        *,
+        entry_refs: list[EntryRef | None] | None = None,
+        expected_identities: list[tuple[int, int, int, int] | None] | None = None,
+    ) -> RenameResult:
         conflicts = find_duplicate_targets(pairs)
         if conflicts:
             raise DuplicateTargetError(conflicts)
+        refs = entry_refs if entry_refs is not None else [None] * len(pairs)
+        if len(refs) != len(pairs):
+            raise ValueError("entry reference count mismatch")
+        if expected_identities is not None and len(expected_identities) != len(pairs):
+            raise ValueError("identity count mismatch")
+        items = []
+        for index, ((old, new), ref) in enumerate(zip(pairs, refs)):
+            if expected_identities is not None:
+                expected = expected_identities[index]
+            else:
+                expected_values = self._expected_sources.get(old, [])
+                expected = expected_values.pop(0) if expected_values else None
+            items.append(_WorkItem(old, new, ref, expected))
 
         # 第一阶段：移走冲突目标 + 完成无冲突改名
-        self._pending = {old: new for old, new in pairs}
-        for old, new in pairs:
-            if old in self._removed:
+        self._pending = {item.old: item for item in items}
+        for item in items:
+            if item.old in self._removed:
                 continue
-            self._do(old, new)
+            self._do(item)
 
         # 第二阶段：被移走的内容落位到最终目标
-        for tmp, (old, target) in list(self._moved.items()):
+        for tmp, item in list(self._moved.items()):
             try:
-                target = self._move_available(tmp, target)
-                self.result.success.append((old, target))
-                self._log_record(old, target)
+                if self._restore_mode:
+                    self._check_identity(tmp, item.expected)
+                target = self._move_available(tmp, item.new)
+                self.result.success.append((item.old, target))
+                self._log_record(item.old, target, item.ref)
             except OSError as e:
-                self.result.failed.append((old, target, str(e)))
-                self._log_error(f"{old} -> {target}: {e}")
+                self.result.failed.append((item.old, item.new, str(e)))
+                self._log_error(f"{item.old} -> {item.new}: {e}")
         return self.result
 
-    def _do(self, old: str, new: str) -> None:
-        if old == new:
+    def _check_identity(
+        self, path: str, expected: tuple[int, int, int, int] | None
+    ) -> None:
+        current = entry_identity(path)
+        if current is None or (expected is not None and current != expected):
+            raise OSError(tr("恢复源目录项已变化，已跳过: {path}", path=path))
+
+    def _do(self, item: _WorkItem) -> None:
+        old, new = item.old, item.new
+        if old == new and not self._restore_mode:
             self._pending.pop(old, None)
             self.result.skipped.append(old)
             return
         try:
-            expected_values = self._expected_sources.get(old, [])
-            expected = expected_values.pop(0) if expected_values else None
-            if expected is not None and entry_identity(old) != expected:
-                raise OSError(tr("恢复源目录项已变化，已跳过: {path}", path=old))
+            if self._restore_mode or item.expected is not None:
+                self._check_identity(old, item.expected)
+            if old == new:
+                self._pending.pop(old, None)
+                self.result.skipped.append(old)
+                self._log_record(old, new, item.ref)
+                return
             if os.path.exists(new) and new in self._pending:
+                occupant = self._pending[new]
+                if self._restore_mode:
+                    self._check_identity(new, occupant.expected)
                 # 链/环：new 是本批次尚未执行的源 → 先把内容移出到临时名
                 while True:
                     tmp = self._temp_name(new)
@@ -202,11 +249,11 @@ class Renamer:
                     except FileExistsError:
                         continue
                 self._removed.add(new)
-                self._moved[tmp] = (new, self._pending.pop(new))
-            new = self._move_available(old, new)
+                self._moved[tmp] = self._pending.pop(new)
+            actual = self._move_available(old, new)
             self._pending.pop(old, None)
-            self.result.success.append((old, new))
-            self._log_record(old, new)
+            self.result.success.append((old, actual))
+            self._log_record(old, actual, item.ref)
         except OSError as e:
             self._pending.pop(old, None)
             self.result.failed.append((old, new, str(e)))
@@ -236,11 +283,16 @@ class Renamer:
             except FileExistsError:
                 candidate = str(safename.unique_path(Path(target)))
 
-    def _log_record(self, old: str, new: str) -> None:
+    def _log_record(self, old: str, new: str, ref: EntryRef | None) -> None:
         if self.log:
             try:
-                self.log.record(old, new)
-            except OSError as exc:
+                if self._restore_mode:
+                    if ref is None:
+                        raise ValueError(tr("恢复记录与撤销状态不匹配"))
+                    self.log._consume_restore(ref)
+                else:
+                    self.log.record(old, new)
+            except (OSError, ValueError) as exc:
                 self.result.log_errors.append(f"{old} -> {new}: {exc}")
 
     def _log_error(self, message: str) -> None:
@@ -256,31 +308,51 @@ def restore(
     *,
     all_history: bool = False,
     partial_lines: list[str] | None = None,
+    snapshot: RestoreSnapshot | None = None,
 ) -> RenameResult:
-    """恢复流程：反向执行（新 → 旧），倒序避免改名链依赖冲突。"""
+    """按撤销会话反向执行，成功及确认无变化的项目按稳定 ID 消费。"""
     if partial_lines is not None:
-        pairs = [parse_line(line) for line in partial_lines]
-    elif all_history:
-        pairs = logger.read_history()
-    else:
-        pairs = logger.read_last()
-    if not pairs:
-        return RenameResult()
-    reverse = [(new, old) for old, new in reversed(pairs)]
-    expected_sources: dict[str, list[tuple[int, int, int, int] | None]] = {}
-    legacy = []
-    identities = logger.read_identities(pairs)
-    for (old, new), identity in reversed(list(zip(pairs, identities))):
-        if identity is None:
-            legacy.append(new)
-        expected_sources.setdefault(new, []).append(identity)
-    renamer = Renamer(log=logger, expected_sources=expected_sources)
-    result = renamer.run(reverse)
-    if legacy:
-        result.identity_warnings.append(
-            tr("{count} 条旧日志没有文件身份记录，已按路径恢复", count=len(legacy))
-        )
-    return result
+        all_history = False
+    with logger.operation_lock():
+        if snapshot is None:
+            snapshot = logger._restore_snapshot(all_history)
+        else:
+            logger._verify_restore_snapshot(snapshot)
+        selected_ids = None
+        if partial_lines is not None:
+            if snapshot.all_history:
+                raise ValueError(tr("部分恢复只能处理当前撤销会话"))
+            indexes = partial_indexes(snapshot.pairs, partial_lines)
+            if not indexes:
+                return RenameResult()
+            selected_ids = {snapshot.groups[0].entries[index].id for index in indexes}
+        groups = logger._materialize_restore(snapshot)
+        result = RenameResult()
+        for group in reversed(groups):
+            entries = list(group.entries)
+            if selected_ids is not None:
+                entries = [entry for entry in entries if entry.id in selected_ids]
+            entries.reverse()
+            legacy = sum(entry.identity is None for entry in entries)
+            if legacy:
+                result.identity_warnings.append(
+                    tr("{count} 条旧日志没有文件身份记录，已按路径恢复", count=legacy)
+                )
+            pairs = [(entry.new, entry.old) for entry in entries]
+            refs = [EntryRef(group.session_id, entry.id) for entry in entries]
+            identities = [entry.identity for entry in entries]
+            current = Renamer(log=logger, restore_mode=True).run(
+                pairs,
+                entry_refs=refs,
+                expected_identities=identities,
+            )
+            result.success.extend(current.success)
+            result.failed.extend(current.failed)
+            result.skipped.extend(current.skipped)
+            result.log_errors.extend(current.log_errors)
+            if current.failed or current.log_errors:
+                break
+        return result
 
 
 class RenamePipeline:
@@ -443,7 +515,10 @@ class RenamePipeline:
         if not self.cfg.safety.sanitize:
             return full
         pi = PathItem(full, is_dir=item.is_dir)
-        return os.path.join(pi.directory, safename.sanitize_name(pi.name))
+        name = pi.name
+        if self.cfg.path_type == pathitem.PATH_TYPE_STEM and not item.is_dir:
+            name = safename.sanitize_name(pi.stem) + pi.ext
+        return os.path.join(pi.directory, safename.sanitize_name(name))
 
     def prepare_plan(
         self, raw_paths: list[str] | None = None

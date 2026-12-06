@@ -43,7 +43,7 @@ def read_lines(
     path: str | os.PathLike, expected_count: int, *, absolute: bool = False
 ) -> list[str]:
     """读回临时文件并校验行数；不一致抛 LineCountError。"""
-    with open(path, "r", encoding="utf-8", newline="" if absolute else None) as f:
+    with open(path, "r", encoding="utf-8-sig", newline="" if absolute else None) as f:
         data = f.read()
     if absolute:
         # Only LF and CRLF delimit records. Preserve other line separators for validation.
@@ -68,7 +68,7 @@ def read_filtered_lines(
     path: str | os.PathLike, maximum_count: int
 ) -> list[str]:
     """Read a filtered editor file, allowing any number of records up to its source count."""
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, "r", encoding="utf-8-sig") as f:
         lines = f.read().splitlines()
     if len(lines) > maximum_count:
         raise LineCountError(

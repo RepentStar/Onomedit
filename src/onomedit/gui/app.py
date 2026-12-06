@@ -15,6 +15,7 @@ from onomedit.core.logger import RenameLogger
 from onomedit.core.pathitem import PathItem
 from onomedit.core.pipeline import (
     DuplicateTargetError,
+    PipelineError,
     RenamePipeline,
     Renamer,
     find_duplicate_targets,
@@ -324,9 +325,16 @@ class MainWindow:
     def _restore_last(self) -> None:
         log = RenameLogger(config_mod.log_dir())
         try:
-            result = restore(log)
+            snapshot = log.restore_snapshot()
+            if not snapshot.entries:
+                self._status.configure(text=tr("没有可恢复的记录"))
+                return
+            result = restore(log, snapshot=snapshot)
         except DuplicateTargetError as e:
             self._warn_duplicate_targets(e)
+            return
+        except (PipelineError, OSError, ValueError) as e:
+            self._status.configure(text=tr("错误: {error}", error=e))
             return
         self._status.configure(
             text=tr(
