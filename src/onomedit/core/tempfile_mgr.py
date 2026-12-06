@@ -64,6 +64,23 @@ def read_lines(
     return lines
 
 
+def read_filtered_lines(
+    path: str | os.PathLike, maximum_count: int
+) -> list[str]:
+    """Read a filtered editor file, allowing any number of records up to its source count."""
+    with open(path, "r", encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    if len(lines) > maximum_count:
+        raise LineCountError(
+            tr(
+                "筛选后的行数 {actual} 超过原始记录数 {maximum}",
+                actual=len(lines),
+                maximum=maximum_count,
+            )
+        )
+    return lines
+
+
 def signature(path: str | os.PathLike) -> tuple[float, int]:
     """记录文件签名（修改时间 + 大小），用于检测编辑器是否保存过。"""
     st = os.stat(path)

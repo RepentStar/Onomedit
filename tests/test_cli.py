@@ -80,6 +80,8 @@ def test_cmd_rename_sort_by_overrides_cfg(monkeypatch, isolated_config):
         success = []
         failed = []
         skipped = []
+        log_errors = []
+        identity_warnings = []
         total = 0
 
     class FakeOutcome:
@@ -249,6 +251,8 @@ def test_cmd_rename_depth_overrides_cfg(monkeypatch, isolated_config):
         success = []
         failed = []
         skipped = []
+        log_errors = []
+        identity_warnings = []
         total = 0
 
     class FakeOutcome:
@@ -301,6 +305,8 @@ def test_cmd_rename_reverse_overrides_cfg(monkeypatch, isolated_config):
         success = []
         failed = []
         skipped = []
+        log_errors = []
+        identity_warnings = []
         total = 0
 
     class FakeOutcome:
@@ -334,6 +340,8 @@ def test_cmd_rename_stdin_non_tty_reads_stream(monkeypatch, isolated_config):
         success = []
         failed = []
         skipped = []
+        log_errors = []
+        identity_warnings = []
         total = 0
 
     class FakeOutcome:
@@ -374,6 +382,8 @@ def test_cmd_rename_tty_without_paths_keeps_empty(monkeypatch, isolated_config):
         success = []
         failed = []
         skipped = []
+        log_errors = []
+        identity_warnings = []
         total = 0
 
     class FakeOutcome:
@@ -462,6 +472,8 @@ def test_cmd_rename_path_type_overrides_cfg(monkeypatch, isolated_config):
         success = []
         failed = []
         skipped = []
+        log_errors = []
+        identity_warnings = []
         total = 0
 
     class FakeOutcome:
@@ -656,6 +668,64 @@ def test_restore_partial_skips_confirmation_and_keeps_priority(
     assert first_new.read_text(encoding="utf-8") == "content-0"
     assert second_old.read_text(encoding="utf-8") == "content-1"
     assert not second_new.exists()
+
+
+def test_restore_partial_can_remove_one_of_two_rows(
+    tmp_path, isolated_config, capsys, fake_editor
+):
+    import onomedit.cli as cli_mod
+
+    log, first_old, first_new = _restore_entry(tmp_path, 0)
+    second_old = tmp_path / "old-1.txt"
+    second_new = tmp_path / "new-1.txt"
+    second_new.write_text("content-1", encoding="utf-8")
+    log.record(str(second_old), str(second_new))
+    cfg = config_mod.default_config()
+    cfg.editor = fake_editor("truncate", "1")
+    config_mod.save_config(cfg)
+
+    assert cli_mod.main(["restore", "--partial"]) == 0
+    captured = capsys.readouterr()
+    assert "恢复完成: 成功 1" in captured.out
+    assert "失败:" not in captured.err
+    assert first_old.exists()
+    assert first_new.exists() is False
+    assert second_old.exists() is False
+    assert second_new.read_text(encoding="utf-8") == "content-1"
+
+
+def test_restore_partial_all_rows_removed_is_zero_item_success(
+    tmp_path, isolated_config, capsys, fake_editor
+):
+    import onomedit.cli as cli_mod
+
+    _, old, new = _restore_entry(tmp_path, 0)
+    cfg = config_mod.default_config()
+    cfg.editor = fake_editor("truncate", "0")
+    config_mod.save_config(cfg)
+
+    assert cli_mod.main(["restore", "--partial"]) == 0
+    assert "恢复完成: 成功 0 / 失败 0 / 无变化 0 / 总计 0" in capsys.readouterr().out
+    assert old.exists() is False
+    assert new.read_text(encoding="utf-8") == "content-0"
+
+
+def test_restore_partial_rejects_modified_record_before_moving(
+    tmp_path, isolated_config, fake_editor, capsys
+):
+    import onomedit.cli as cli_mod
+
+    _, old, new = _restore_entry(tmp_path, 0)
+    cfg = config_mod.default_config()
+    cfg.editor = fake_editor("set", "1", f"{old}<-->forged.txt")
+    config_mod.save_config(cfg)
+
+    assert cli_mod.main(["restore", "--partial"]) == 1
+    captured = capsys.readouterr()
+    assert captured.err
+    assert "恢复完成: 成功 1" not in captured.out
+    assert not old.exists()
+    assert new.read_text(encoding="utf-8") == "content-0"
 
 
 def test_restore_english_confirmation(

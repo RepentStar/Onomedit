@@ -80,7 +80,7 @@ def _protect_logs(log_dir: Path, moves: list[AbsoluteMove]) -> None:
     log_entries = set()
     if not log_parent.missing:
         log = RenameLogger(log_dir)
-        for path in log.last_path, log.history_path, log.error_path:
+        for path in log.last_path, log.history_path, log.error_path, log.identity_path:
             identity = entry_identity(str(path))
             if identity is not None:
                 log_entries.add(identity)
@@ -192,7 +192,12 @@ class AbsoluteRenamer:
                     self._record_failure(move, exc, temp)
                 else:
                     self.result.success.append((move.source.path, landed))
-                    self.log.record(move.source.path, landed)
+                    try:
+                        self.log.record(move.source.path, landed)
+                    except OSError as exc:
+                        self.result.log_errors.append(
+                            f"{move.source.path} -> {landed}: {exc}"
+                        )
         return self.result
 
     def _check_parent(
@@ -305,4 +310,7 @@ class AbsoluteRenamer:
                     "暂存恢复失败，恢复路径: {path}；{error}", path=temp, error=exc
                 )
         self.result.failed.append((move.source.path, move.target, reason))
-        self.log.record_error(move.describe(reason))
+        try:
+            self.log.record_error(move.describe(reason))
+        except OSError as exc:
+            self.result.log_errors.append(f"error.log: {exc}")

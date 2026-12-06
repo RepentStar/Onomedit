@@ -98,60 +98,81 @@ class EnvVars:
 
     def _build(self, name: str, args: list[str], ctx: EnvContext | None) -> str | None:
         if name == "n":
-            try:
-                start = int(args[0].strip())
-                width = int(args[1].strip())
-                step = int(args[2].strip())
-            except (ValueError, IndexError):
-                return None
-            width = max(width, 1)
-            step = max(step, 1)
-            key = (start, width, step)
-            cur = self._counters.get(key)
-            cur = start if cur is None else cur + step
-            self._counters[key] = cur
-            return f"{cur:0{width}d}"
+            return self._build_number(args)
         if name == "d":
-            pattern = args[0] if args and args[0] else DEFAULT_DATE_FORMAT
-            return format_date(pattern, datetime.datetime.now())
+            return self._build_date(args)
         if name in ("t", "tc"):
-            if not ctx or not ctx.file:
-                return ""
-            try:
-                st = os.stat(ctx.file)
-            except OSError:
-                return ""
-            ts = st.st_mtime if name == "t" else st.st_ctime
-            pattern = args[0] if args and args[0] else DEFAULT_DATE_FORMAT
-            return format_date(pattern, datetime.datetime.fromtimestamp(ts))
+            return self._build_file_date(name, args, ctx)
         if name == "f":
-            if not ctx or not ctx.file:
-                return ""
-            return os.path.basename(os.path.dirname(ctx.file))
+            return self._file_parent(ctx)
         if name == "p":
-            # 图包目录：从父目录向上找第一个非隐藏目录名
-            if not ctx or not ctx.file:
-                return ""
-            d = os.path.dirname(ctx.file)
-            while d:
-                base = os.path.basename(d)
-                if base and not base.startswith("."):
-                    return base
-                parent = os.path.dirname(d)
-                if parent == d:
-                    break
-                d = parent
-            return ""
+            return self._package_parent(ctx)
         if name == "r":
             return f"{random.randint(0, 99999999):08d}"
         if name == "rg":
             return str(uuid.uuid4())
         if name == "clip":
-            clip = ctx.clip_text if ctx else None
-            if clip is None or "\n" in clip or "\r" in clip:
-                return None  # 无法读取或多行：原样保留
-            return clip
+            return self._clipboard(ctx)
         return None
+
+    def _build_number(self, args: list[str]) -> str | None:
+        try:
+            start, width, step = (int(value.strip()) for value in args[:3])
+        except (ValueError, IndexError):
+            return None
+        width, step = max(width, 1), max(step, 1)
+        key = (start, width, step)
+        current = self._counters.get(key)
+        current = start if current is None else current + step
+        self._counters[key] = current
+        return f"{current:0{width}d}"
+
+    @staticmethod
+    def _pattern(args: list[str]) -> str:
+        return args[0] if args and args[0] else DEFAULT_DATE_FORMAT
+
+    def _build_date(self, args: list[str]) -> str:
+        return format_date(self._pattern(args), datetime.datetime.now())
+
+    def _build_file_date(
+        self, name: str, args: list[str], ctx: EnvContext | None
+    ) -> str:
+        if not ctx or not ctx.file:
+            return ""
+        try:
+            st = os.stat(ctx.file)
+        except OSError:
+            return ""
+        timestamp = st.st_mtime if name == "t" else st.st_ctime
+        return format_date(self._pattern(args), datetime.datetime.fromtimestamp(timestamp))
+
+    @staticmethod
+    def _file_parent(ctx: EnvContext | None) -> str:
+        if not ctx or not ctx.file:
+            return ""
+        return os.path.basename(os.path.dirname(ctx.file))
+
+    @staticmethod
+    def _package_parent(ctx: EnvContext | None) -> str:
+        if not ctx or not ctx.file:
+            return ""
+        directory = os.path.dirname(ctx.file)
+        while directory:
+            base = os.path.basename(directory)
+            if base and not base.startswith("."):
+                return base
+            parent = os.path.dirname(directory)
+            if parent == directory:
+                break
+            directory = parent
+        return ""
+
+    @staticmethod
+    def _clipboard(ctx: EnvContext | None) -> str | None:
+        clip = ctx.clip_text if ctx else None
+        if clip is None or "\n" in clip or "\r" in clip:
+            return None
+        return clip
 
 
 def format_date(pattern: str, dt: datetime.datetime) -> str:

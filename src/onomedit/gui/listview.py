@@ -150,13 +150,16 @@ class ListWindow(tk.Toplevel):
             return
         pairs = [self.pairs[i] for i in indexes]
         log = RenameLogger(config_mod.log_dir())
-        log.begin_session()
         try:
+            log.begin_session()
             result = Renamer(log=log).run(pairs)
         except DuplicateTargetError as e:
             # 勾选的项目中出现目标重名 → 警告并中止，不执行
             self._status.configure(text=e.summary)
             messagebox.showwarning(tr("目标重名，已中止"), str(e), parent=self)
+            return
+        except OSError as e:
+            self._status.configure(text=tr("无法初始化恢复日志: {error}", error=e))
             return
         self._executed = True
         text = tr(
@@ -165,8 +168,10 @@ class ListWindow(tk.Toplevel):
             failed=len(result.failed),
             skipped=len(result.skipped),
         )
+        if result.log_errors:
+            text += tr("；恢复日志不完整: {count} 项", count=len(result.log_errors))
         self._status.configure(text=text)
         if self.on_done:
             self.on_done(result)
-        if not result.failed:
+        if not result.failed and not result.log_errors:
             self.after(800, self.destroy)

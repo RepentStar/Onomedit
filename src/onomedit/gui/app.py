@@ -228,8 +228,7 @@ class MainWindow:
                         lambda: self._status.configure(text=m)
                     ),
                 )
-                items, new_fulls, _temp_path = pipeline.prepare(paths)
-                pairs = pipeline.plan(items, new_fulls)
+                items, pairs = pipeline.prepare_plan(paths)
                 if not dry_run:
                     conflicts = find_duplicate_targets(pairs)
                     if conflicts:
@@ -275,12 +274,15 @@ class MainWindow:
         if not dry_run and skip_confirmation:
             # 跳过确认模式：编辑保存后直接执行
             log = RenameLogger(config_mod.log_dir())
-            log.begin_session()
             try:
+                log.begin_session()
                 result = Renamer(log=log).run(pairs)
             except DuplicateTargetError as e:
                 # 防御性兜底：worker 已预检，此处再触发则警告并中止且不退出
                 self._warn_duplicate_targets(e)
+                return
+            except OSError as e:
+                self._status.configure(text=tr("无法初始化恢复日志: {error}", error=e))
                 return
             self._show_result(result)
             self._maybe_exit_after()
@@ -302,13 +304,16 @@ class MainWindow:
         self._maybe_exit_after()
 
     def _show_result(self, result) -> None:
+        status = tr(
+            "重命名完成: 成功 {success} / 失败 {failed} / 无变化 {skipped}",
+            success=len(result.success),
+            failed=len(result.failed),
+            skipped=len(result.skipped),
+        )
+        if result.log_errors:
+            status += tr("；恢复日志不完整: {count} 项", count=len(result.log_errors))
         self._status.configure(
-            text=tr(
-                "重命名完成: 成功 {success} / 失败 {failed} / 无变化 {skipped}",
-                success=len(result.success),
-                failed=len(result.failed),
-                skipped=len(result.skipped),
-            )
+            text=status
         )
 
     def _maybe_exit_after(self) -> None:

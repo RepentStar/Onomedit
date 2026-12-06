@@ -12,13 +12,14 @@ from onomedit.core import collection, editor, envvars, pathitem, rules, tempfile
 from onomedit.core import config as config_mod
 from onomedit.core.absolute_path import (
     AbsoluteItem,
+    entry_identity,
     row_error,
     validate_name_segment,
     validate_target,
 )
 from onomedit.core.absolute_rename import AbsoluteRenamer, build_absolute_moves
 from onomedit.core.logger import RenameLogger, parse_line
-from onomedit.core.pathitem import PathItem, rename_ensure_parent
+from onomedit.core.pathitem import PathItem
 from onomedit.i18n import tr
 from onomedit.utils import safename
 
@@ -77,6 +78,8 @@ class RenameResult:
     success: list[tuple[str, str]] = field(default_factory=list)
     failed: list[tuple[str, str, str]] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
+    log_errors: list[str] = field(default_factory=list)
+    identity_warnings: list[str] = field(default_factory=list)
 
     @property
     def total(self) -> int:
@@ -140,13 +143,21 @@ def diff_text(a: str, b: str) -> str:
 class Renamer:
     """批量重命名执行器：目标重复预检、真冲突序号化、链/环两阶段解环、单文件失败不中断。"""
 
-    def __init__(self, log: RenameLogger | None = None):
+    def __init__(
+        self,
+        log: RenameLogger | None = None,
+        expected_sources: dict[str, tuple[int, int, int, int]] | None = None,
+    ):
         self.log = log
         self.result = RenameResult()
         self._pending: dict[str, str] = {}
         self._removed: set[str] = set()
         self._moved: dict[str, tuple[str, str]] = {}
         self._tmp_seq = 0
+        self._expected_sources = {
+            path: list(identities)
+            for path, identities in (expected_sources or {}).items()
+        }
 
     def run(self, pairs: list[tuple[str, str]]) -> RenameResult:
         conflicts = find_duplicate_targets(pairs)
@@ -163,9 +174,7 @@ class Renamer:
         # 第二阶段：被移走的内容落位到最终目标
         for tmp, (old, target) in list(self._moved.items()):
             try:
-                if os.path.exists(target):
-                    target = str(safename.unique_path(Path(target)))
-                rename_ensure_parent(tmp, target)
+                target = self._move_available(tmp, target)
                 self.result.success.append((old, target))
                 self._log_record(old, target)
             except OSError as e:
@@ -179,16 +188,22 @@ class Renamer:
             self.result.skipped.append(old)
             return
         try:
+            expected_values = self._expected_sources.get(old, [])
+            expected = expected_values.pop(0) if expected_values else None
+            if expected is not None and entry_identity(old) != expected:
+                raise OSError(tr("恢复源目录项已变化，已跳过: {path}", path=old))
             if os.path.exists(new) and new in self._pending:
                 # 链/环：new 是本批次尚未执行的源 → 先把内容移出到临时名
-                tmp = self._temp_name(new)
-                rename_ensure_parent(new, tmp)
+                while True:
+                    tmp = self._temp_name(new)
+                    try:
+                        pathitem.rename_no_replace_ensure_parent(new, tmp)
+                        break
+                    except FileExistsError:
+                        continue
                 self._removed.add(new)
                 self._moved[tmp] = (new, self._pending.pop(new))
-            if os.path.exists(new):
-                # 真冲突：目标仍被占用且不属于本批次 → 安全序号化
-                new = str(safename.unique_path(Path(new)))
-            rename_ensure_parent(old, new)
+            new = self._move_available(old, new)
             self._pending.pop(old, None)
             self.result.success.append((old, new))
             self._log_record(old, new)
@@ -208,13 +223,32 @@ class Renamer:
             if not os.path.lexists(candidate):
                 return candidate
 
+    @staticmethod
+    def _move_available(old: str, target: str) -> str:
+        candidate = target
+        while True:
+            if os.path.lexists(candidate):
+                candidate = str(safename.unique_path(Path(target)))
+                continue
+            try:
+                pathitem.rename_no_replace_ensure_parent(old, candidate)
+                return candidate
+            except FileExistsError:
+                candidate = str(safename.unique_path(Path(target)))
+
     def _log_record(self, old: str, new: str) -> None:
         if self.log:
-            self.log.record(old, new)
+            try:
+                self.log.record(old, new)
+            except OSError as exc:
+                self.result.log_errors.append(f"{old} -> {new}: {exc}")
 
     def _log_error(self, message: str) -> None:
         if self.log:
-            self.log.record_error(message)
+            try:
+                self.log.record_error(message)
+            except OSError as exc:
+                self.result.log_errors.append(f"error.log: {exc}")
 
 
 def restore(
@@ -233,8 +267,20 @@ def restore(
     if not pairs:
         return RenameResult()
     reverse = [(new, old) for old, new in reversed(pairs)]
-    renamer = Renamer(log=logger)
-    return renamer.run(reverse)
+    expected_sources: dict[str, list[tuple[int, int, int, int] | None]] = {}
+    legacy = []
+    identities = logger.read_identities(pairs)
+    for (old, new), identity in reversed(list(zip(pairs, identities))):
+        if identity is None:
+            legacy.append(new)
+        expected_sources.setdefault(new, []).append(identity)
+    renamer = Renamer(log=logger, expected_sources=expected_sources)
+    result = renamer.run(reverse)
+    if legacy:
+        result.identity_warnings.append(
+            tr("{count} 条旧日志没有文件身份记录，已按路径恢复", count=len(legacy))
+        )
+    return result
 
 
 class RenamePipeline:
@@ -354,33 +400,8 @@ class RenamePipeline:
             try:
                 if self.absolute:
                     validate_target(full)
-                if self.cfg.apply_rules:
-                    if self.cfg.enable_auto_rules:
-                        for rule in self.cfg.auto_rules:
-                            pi = PathItem(full, is_dir=item.is_dir)
-                            value = rules.apply_rule(pi.get_field(rule.scope), rule)
-                            if self.absolute and rule.scope != pathitem.PATH_TYPE_FULL:
-                                validate_name_segment(value)
-                            full = pi.with_field(
-                                rule.scope, value, native=self.absolute
-                            )
-                            if self.absolute:
-                                validate_target(full)
-                    if self.cfg.enable_envvars:
-                        pi = PathItem(full, is_dir=item.is_dir)
-                        ctx = envvars.EnvContext(
-                            file=item.full, clip_text=self.clipboard_text
-                        )
-                        new_name = env.expand(pi.name, context=ctx)
-                        if self.absolute:
-                            validate_name_segment(new_name)
-                            if new_name in ("", ".", ".."):
-                                raise ValueError(tr("请填写完整的绝对路径和名称"))
-                        join = pathitem.join_name if self.absolute else os.path.join
-                        full = join(pi.directory, new_name)
-                if self.cfg.safety.sanitize:
-                    pi = PathItem(full, is_dir=item.is_dir)
-                    full = os.path.join(pi.directory, safename.sanitize_name(pi.name))
+                full = self._apply_plan_rules(full, item, env)
+                full = self._sanitize_plan_target(full, item)
                 if self.absolute:
                     full = validate_target(full, final_name=True)
             except ValueError as exc:
@@ -389,6 +410,51 @@ class RenamePipeline:
                 raise PipelineError(row_error(line, item.full, full, exc)) from exc
             pairs.append((item.full, full))
         return pairs
+
+    def _apply_plan_rules(
+        self, full: str, item: PathItem, env: envvars.EnvVars
+    ) -> str:
+        if not self.cfg.apply_rules:
+            return full
+        if self.cfg.enable_auto_rules:
+            for rule in self.cfg.auto_rules:
+                pi = PathItem(full, is_dir=item.is_dir)
+                value = rules.apply_rule(pi.get_field(rule.scope), rule)
+                if self.absolute and rule.scope != pathitem.PATH_TYPE_FULL:
+                    validate_name_segment(value)
+                full = pi.with_field(rule.scope, value, native=self.absolute)
+                if self.absolute:
+                    validate_target(full)
+        if self.cfg.enable_envvars:
+            pi = PathItem(full, is_dir=item.is_dir)
+            context = envvars.EnvContext(
+                file=item.full, clip_text=self.clipboard_text
+            )
+            new_name = env.expand(pi.name, context=context)
+            if self.absolute:
+                validate_name_segment(new_name)
+                if new_name in ("", ".", ".."):
+                    raise ValueError(tr("请填写完整的绝对路径和名称"))
+            join = pathitem.join_name if self.absolute else os.path.join
+            full = join(pi.directory, new_name)
+        return full
+
+    def _sanitize_plan_target(self, full: str, item: PathItem) -> str:
+        if not self.cfg.safety.sanitize:
+            return full
+        pi = PathItem(full, is_dir=item.is_dir)
+        return os.path.join(pi.directory, safename.sanitize_name(pi.name))
+
+    def prepare_plan(
+        self, raw_paths: list[str] | None = None
+    ) -> tuple[list[PathItem], list[tuple[str, str]]]:
+        """Prepare and plan while owning and always removing the editor file."""
+        items, new_fulls, temp_path = self.prepare(raw_paths)
+        try:
+            return items, self.plan(items, new_fulls)
+        finally:
+            if temp_path:
+                self._cleanup_temp(temp_path)
 
     def run_editor_mode(
         self,
@@ -438,7 +504,10 @@ class RenamePipeline:
             result = AbsoluteRenamer(log, RenameResult()).run(moves)
         else:
             log = RenameLogger(config_mod.log_dir())
-            log.begin_session()
+            try:
+                log.begin_session()
+            except OSError as exc:
+                raise PipelineError(tr("无法初始化恢复日志: {error}", error=exc)) from exc
             result = Renamer(log=log).run(pairs)
         return PipelineOutcome(result=result, pairs=pairs, temp_path=temp_path)
 

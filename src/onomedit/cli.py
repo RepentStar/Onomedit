@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import os
 import sys
@@ -384,32 +385,65 @@ def _pipe_hint() -> str:
     )
 
 
-def _cmd_rename(args) -> int:
-    cfg = config_mod.load_config()
-    if args.path_type:
-        cfg.path_type = args.path_type
-    if args.absolute and cfg.path_type != config_mod.PATH_TYPE_FULL:
-        print(tr("错误: {error}", error=tr("--absolute 仅适用于 full 路径类型")), file=sys.stderr)
-        return 2
-    if args.multi_tab:
-        cfg.multi_tab = True
-    if args.timeout is not None:
-        cfg.editor_timeout = args.timeout
-    if args.no_editor:
-        cfg.open_editor = False
-    if args.sort_by:
-        cfg.sort_by = args.sort_by
-    if args.reverse:
-        cfg.sort_reverse = True
+def _apply_rename_overrides(cfg, args):
+    overrides = {
+        "path_type": args.path_type,
+        "multi_tab": True if args.multi_tab else None,
+        "editor_timeout": args.timeout,
+        "open_editor": False if args.no_editor else None,
+        "sort_by": args.sort_by,
+        "sort_reverse": True if args.reverse else None,
+    }
+    for name, value in overrides.items():
+        if value is not None:
+            setattr(cfg, name, value)
     if args.depth is not None:
-        # 临时深度：覆盖层级并开启展开（用户显式指定深度即隐含要展开）
         cfg.subdirs_depth = args.depth
         cfg.expand_subdirs = True
     if args.exclude:
-        # 扁平化多组 tag，在现有配置基础上追加（不改配置文件）
         tags = [tag for group in args.exclude for tag in group]
         cfg.exclude = config_mod.merge_exclude_tags(cfg.exclude, tags)
+    return cfg
 
+
+def _rename_input(args):
+    if args.paths or sys.stdin.isatty():
+        return args.paths, False
+    paths = collection.read_stream_paths()
+    if not paths:
+        print(tr("错误: 管道未提供任何路径"), file=sys.stderr)
+        return None, True
+    return paths, True
+
+
+def _print_rename_result(result) -> int:
+    print(
+        tr(
+            "重命名完成: 成功 {success} / 失败 {failed} / 无变化 {skipped} / 总计 {total}",
+            success=len(result.success),
+            failed=len(result.failed),
+            skipped=len(result.skipped),
+            total=result.total,
+        )
+    )
+    for old, new, err in result.failed:
+        print(
+            tr("失败: {old} -> {new}: {error}", old=old, new=new, error=err),
+            file=sys.stderr,
+        )
+    for error in getattr(result, "log_errors", ()):
+        print(tr("日志写入失败，文件已移动: {error}", error=error), file=sys.stderr)
+    for warning in getattr(result, "identity_warnings", ()):
+        print(tr("提示: {warning}", warning=warning), file=sys.stderr)
+    return 0 if not result.failed and not getattr(result, "log_errors", ()) else 1
+
+
+def _cmd_rename(args) -> int:
+    cfg = config_mod.load_config()
+    _apply_rename_overrides(cfg, args)
+    if args.absolute and cfg.path_type != config_mod.PATH_TYPE_FULL:
+        print(tr("错误: {error}", error=tr("--absolute 仅适用于 full 路径类型")), file=sys.stderr)
+        return 2
     pipeline = RenamePipeline(
         cfg,
         on_status=lambda msg: print(msg, flush=True),
@@ -418,15 +452,9 @@ def _cmd_rename(args) -> int:
     )
 
     # 未提供路径且 stdin 来自管道时，把管道输出当作路径列表（优先于剪贴板）
-    raw_paths = args.paths
-    from_pipe = False
-    if not raw_paths and not sys.stdin.isatty():
-        from_pipe = True
-        raw_paths = collection.read_stream_paths()
-        if not raw_paths:
-            # 空管道：明确无输入，不回退剪贴板（避免管道场景误读剪贴板）
-            print(tr("错误: 管道未提供任何路径"), file=sys.stderr)
-            return 1
+    raw_paths, from_pipe = _rename_input(args)
+    if raw_paths is None:
+        return 1
     try:
         outcome = pipeline.run_editor_mode(raw_paths, dry_run=args.dry_run)
     except PipelineError as e:
@@ -457,22 +485,7 @@ def _cmd_rename(args) -> int:
         print(tr("（dry-run 预览，共 {count} 项，未执行）", count=len(outcome.pairs)))
         return 0
 
-    result = outcome.result
-    print(
-        tr(
-            "重命名完成: 成功 {success} / 失败 {failed} / 无变化 {skipped} / 总计 {total}",
-            success=len(result.success),
-            failed=len(result.failed),
-            skipped=len(result.skipped),
-            total=result.total,
-        )
-    )
-    for old, new, err in result.failed:
-        print(
-            tr("失败: {old} -> {new}: {error}", old=old, new=new, error=err),
-            file=sys.stderr,
-        )
-    return 0 if not result.failed else 1
+    return _print_rename_result(outcome.result)
 
 
 def _cmd_restore(args) -> int:
@@ -509,15 +522,23 @@ def _cmd_restore(args) -> int:
                 multi_tab=cfg.multi_tab,
                 timeout=cfg.editor_timeout,
             )
-            kept = tempfile_mgr.read_lines(path, len(lines))
+            try:
+                kept = tempfile_mgr.read_filtered_lines(path, len(lines))
+                available = Counter(lines)
+                for line in kept:
+                    if not line or available[line] == 0:
+                        raise ValueError(
+                            tr("筛选文件包含新增或修改的恢复记录: {line}", line=line)
+                        )
+                    available[line] -= 1
+            except (OSError, UnicodeDecodeError, ValueError) as e:
+                print(tr("错误: {error}", error=e), file=sys.stderr)
+                return 1
         finally:
             try:
                 os.unlink(path)
             except OSError:
                 pass
-        if len(kept) > len(lines):
-            print(tr("错误: 筛选后的行数超过原始行数，已中止"), file=sys.stderr)
-            return 1
         try:
             result = restore(log, partial_lines=kept)
         except PipelineError as e:
@@ -558,7 +579,11 @@ def _cmd_restore(args) -> int:
             tr("失败: {old} -> {new}: {error}", old=old, new=new, error=err),
             file=sys.stderr,
         )
-    return 0 if not result.failed else 1
+    for error in result.log_errors:
+        print(tr("日志写入失败，文件已移动: {error}", error=error), file=sys.stderr)
+    for warning in result.identity_warnings:
+        print(tr("提示: {warning}", warning=warning), file=sys.stderr)
+    return 0 if not result.failed and not result.log_errors else 1
 
 
 def _cmd_history(args) -> int:

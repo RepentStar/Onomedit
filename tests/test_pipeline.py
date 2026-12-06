@@ -187,6 +187,32 @@ def test_prepare_requires_existing_files(tmp_path, isolated_config):
         RenamePipeline(cfg).run_editor_mode([str(tmp_path / "ghost.txt")])
 
 
+def test_prepare_plan_cleans_editor_file_when_planning_fails(
+    tmp_path, isolated_config, monkeypatch
+):
+    source = tmp_path / "a.txt"
+    source.write_text("a", encoding="utf-8")
+    cfg = _cfg(tmp_path, open_editor=False)
+    pipeline = RenamePipeline(cfg)
+    temp_file = tmp_path / "onomedit_gui.txt"
+    temp_file.write_text("a.txt\n", encoding="utf-8")
+
+    def prepared(_paths):
+        from onomedit.core.pathitem import PathItem
+
+        return [PathItem(source)], [str(source)], temp_file
+
+    monkeypatch.setattr(pipeline, "prepare", prepared)
+    def fail_plan(*_args):
+        raise ValueError("bad plan")
+
+    monkeypatch.setattr(pipeline, "plan", fail_plan)
+
+    with pytest.raises(ValueError, match="bad plan"):
+        pipeline.prepare_plan([str(source)])
+    assert not temp_file.exists()
+
+
 def test_missing_editor_raises(tmp_path, isolated_config):
     paths = _make_files(tmp_path)
     cfg = _cfg(tmp_path, editor="")
@@ -209,6 +235,33 @@ def test_restore_last(tmp_path, isolated_config):
     assert len(result.success) == 1
     assert (tmp_path / "a.txt").exists()
     assert not (tmp_path / "renamed.txt").exists()
+
+
+def test_restore_preserves_replacement_file_with_same_path(
+    tmp_path, isolated_config
+):
+    source = tmp_path / "original.txt"
+    renamed = tmp_path / "renamed.txt"
+    source.write_text("tracked", encoding="utf-8")
+    cfg = _cfg(
+        tmp_path,
+        open_editor=False,
+        auto_rules=[
+            Rule(scope="stem", kind="replace", find="original", replace="renamed")
+        ],
+    )
+    RenamePipeline(cfg).run_editor_mode([str(source)])
+    replacement = tmp_path / "replacement.tmp"
+    replacement.write_text("replacement", encoding="utf-8")
+    renamed.unlink()
+    replacement.rename(renamed)
+
+    result = restore(RenameLogger(config_mod.log_dir()))
+
+    assert result.success == []
+    assert result.failed
+    assert renamed.read_text(encoding="utf-8") == "replacement"
+    assert not source.exists()
 
 
 def test_restore_partial_lines(tmp_path, isolated_config):
@@ -351,6 +404,42 @@ def test_real_conflict_numbered(tmp_path):
     assert (tmp_path / "b.txt").read_text(encoding="utf-8") == "existing"
 
 
+def test_rename_keeps_move_success_when_last_log_write_fails(tmp_path):
+    from onomedit.core.logger import RenameLogger
+
+    source = tmp_path / "source.txt"
+    target = tmp_path / "target.txt"
+    source.write_text("content", encoding="utf-8")
+    log = RenameLogger(tmp_path / "logs")
+    log.begin_session()
+    log.last_path.unlink()
+    log.last_path.mkdir()
+
+    result = Renamer(log=log).run([(str(source), str(target))])
+
+    assert result.success == [(str(source), str(target))]
+    assert len(result.log_errors) == 1
+    assert target.read_text(encoding="utf-8") == "content"
+    assert log.read_history() == [(str(source), str(target))]
+
+
+def test_rename_reports_error_log_failure_without_raising(tmp_path):
+    from onomedit.core.logger import RenameLogger
+
+    source = tmp_path / "source.txt"
+    log = RenameLogger(tmp_path / "logs")
+    log.begin_session()
+    log.error_path.mkdir()
+
+    result = Renamer(log=log).run(
+        [(str(source), str(tmp_path / "missing" / "target.txt"))]
+    )
+
+    assert len(result.failed) == 1
+    assert any("error.log:" in error for error in result.log_errors)
+    assert not source.exists()
+
+
 def test_swap_cycle_solved(tmp_path):
     """A→B 且 B→A：两阶段解环，双方内容互换。"""
     a = tmp_path / "a.txt"
@@ -397,6 +486,35 @@ def test_cycle_logs_only_user_visible_renames(tmp_path):
     assert "__onomedit_tmp_" not in log.last_path.read_text(encoding="utf-8")
 
 
+def test_restore_cycle_checks_identity_across_staging(tmp_path):
+    a = tmp_path / "a.txt"
+    b = tmp_path / "b.txt"
+    a.write_text("AAA", encoding="utf-8")
+    b.write_text("BBB", encoding="utf-8")
+    log = RenameLogger(tmp_path / "logs")
+    log.begin_session()
+    Renamer(log=log).run([(str(a), str(b)), (str(b), str(a))])
+
+    result = restore(log)
+
+    assert len(result.success) == 2
+    assert a.read_text(encoding="utf-8") == "AAA"
+    assert b.read_text(encoding="utf-8") == "BBB"
+
+
+def test_restore_legacy_log_reports_missing_identity(tmp_path):
+    new = tmp_path / "new.txt"
+    new.write_text("legacy", encoding="utf-8")
+    log = RenameLogger(tmp_path / "logs")
+    log.begin_session()
+    log.last_path.write_text(f"{tmp_path / 'old.txt'}<-->{new}\n", encoding="utf-8")
+
+    result = restore(log)
+
+    assert (tmp_path / "old.txt").read_text(encoding="utf-8") == "legacy"
+    assert len(result.identity_warnings) == 1
+
+
 def test_rename_creates_missing_target_parent(tmp_path):
     """全路径模式移动到新目录时自动创建目标父目录。"""
     source = tmp_path / "a.txt"
@@ -407,6 +525,30 @@ def test_rename_creates_missing_target_parent(tmp_path):
 
     assert result.failed == []
     assert target.read_text(encoding="utf-8") == "content"
+
+
+def test_rename_retries_when_target_appears_after_precheck(tmp_path, monkeypatch):
+    from onomedit.core import pathitem
+
+    source = tmp_path / "source.txt"
+    target = tmp_path / "target.txt"
+    source.write_text("source", encoding="utf-8")
+    original = pathitem.rename_no_replace
+    injected = False
+
+    def create_target_then_move(old, new):
+        nonlocal injected
+        if new == str(target) and not injected:
+            injected = True
+            target.write_text("racer", encoding="utf-8")
+        return original(old, new)
+
+    monkeypatch.setattr(pathitem, "rename_no_replace", create_target_then_move)
+    result = Renamer().run([(str(source), str(target))])
+
+    assert result.success == [(str(source), str(tmp_path / "target (1).txt"))]
+    assert target.read_text(encoding="utf-8") == "racer"
+    assert (tmp_path / "target (1).txt").read_text(encoding="utf-8") == "source"
 
 
 def test_sanitize_applied_in_plan(tmp_path, isolated_config):

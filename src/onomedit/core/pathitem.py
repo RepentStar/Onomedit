@@ -184,3 +184,17 @@ def rename_no_replace(old: str, new: str) -> None:
         if code in (errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL):
             reason = tr("文件系统不支持无覆盖重命名: {error}", error=reason)
         raise OSError(code, reason, old, None, new)
+
+
+def rename_no_replace_ensure_parent(old: str, new: str) -> None:
+    """Atomically move without replacing a target, creating missing parents as needed."""
+    try:
+        rename_no_replace(old, new)
+    except FileNotFoundError:
+        if not os.path.exists(old):
+            raise
+        parent = os.path.dirname(new)
+        if not parent:
+            raise
+        os.makedirs(parent, exist_ok=True)
+        rename_no_replace(old, new)

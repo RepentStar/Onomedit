@@ -17,12 +17,30 @@ def test_begin_session_clears_last(logger):
     assert logger.read_last() == []
 
 
+def test_begin_session_propagates_last_log_write_failure(logger):
+    logger.last_path.mkdir()
+
+    with pytest.raises(OSError):
+        logger.begin_session()
+
+
 def test_record_appends_both(logger):
     logger.begin_session()
     logger.record("a.txt", "b.txt")
     logger.record("c.txt", "d.txt")
     assert logger.read_last() == [("a.txt", "b.txt"), ("c.txt", "d.txt")]
     assert logger.read_history() == [("a.txt", "b.txt"), ("c.txt", "d.txt")]
+
+
+def test_record_reports_each_failed_log_without_skipping_other_log(logger):
+    logger.begin_session()
+    logger.last_path.unlink()
+    logger.last_path.mkdir()
+
+    with pytest.raises(OSError):
+        logger.record("a.txt", "b.txt")
+
+    assert logger.read_history() == [("a.txt", "b.txt")]
 
 
 def test_record_error(logger):
