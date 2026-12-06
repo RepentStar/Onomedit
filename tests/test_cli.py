@@ -583,14 +583,23 @@ def _restore_entry(tmp_path, index):
     return log, old, new
 
 
+def _restore_entry_with_legacy_history(tmp_path):
+    log, old, new = _restore_entry(tmp_path, 0)
+    log.history_path.write_bytes(
+        b"older<-->older-target\n" + log.history_path.read_bytes()
+    )
+    return log, old, new
+
+
 @pytest.mark.parametrize("response", ["", "\n", "n\n", "no\n", "yep\n", " \t\n"])
 def test_restore_defaults_to_cancel(
     tmp_path, isolated_config, monkeypatch, capsys, response
 ):
     import onomedit.cli as cli_mod
 
-    log, old, new = _restore_entry(tmp_path, 0)
-    logs_before = (log.last_path.read_bytes(), log.history_path.read_bytes())
+    log, old, new = _restore_entry_with_legacy_history(tmp_path)
+    paths = (log.last_path, log.history_path, log.identity_path)
+    logs_before = [path.read_bytes() for path in paths]
     monkeypatch.setattr(cli_mod.sys, "stdin", io.StringIO(response))
 
     assert cli_mod.main(["restore"]) == 0
@@ -599,7 +608,38 @@ def test_restore_defaults_to_cancel(
     assert captured.err == ""
     assert not old.exists()
     assert new.read_text(encoding="utf-8") == "content-0"
-    assert (log.last_path.read_bytes(), log.history_path.read_bytes()) == logs_before
+    assert [path.read_bytes() for path in paths] == logs_before
+    assert not log.undo_path.exists()
+
+
+@pytest.mark.parametrize(
+    ("log_name", "args"),
+    [
+        ("history.log", []),
+        ("last.log", ["--all"]),
+        ("identity.jsonl", []),
+        ("undo.json", []),
+    ],
+)
+def test_restore_rejects_each_changed_log_after_confirmation(
+    tmp_path, isolated_config, monkeypatch, capsys, log_name, args
+):
+    import onomedit.cli as cli_mod
+
+    log, old, new = _restore_entry_with_legacy_history(tmp_path)
+    before = {path.name: path.read_bytes() for path in log.log_dir.iterdir()}
+
+    def confirm():
+        (log.log_dir / log_name).write_bytes(b"changed\n")
+        return "y"
+
+    monkeypatch.setattr("builtins.input", confirm)
+    assert cli_mod.main(["restore", *args]) == 1
+    assert "恢复日志已变化" in capsys.readouterr().err
+    assert not old.exists()
+    assert new.read_text(encoding="utf-8") == "content-0"
+    before[log_name] = b"changed\n"
+    assert {path.name: path.read_bytes() for path in log.log_dir.iterdir()} == before
 
 
 @pytest.mark.parametrize("response", ["y\n", " YES \n", "YeS\n"])
@@ -738,7 +778,9 @@ def test_restore_partial_all_rows_removed_is_zero_item_success(
 ):
     import onomedit.cli as cli_mod
 
-    _, old, new = _restore_entry(tmp_path, 0)
+    log, old, new = _restore_entry_with_legacy_history(tmp_path)
+    paths = (log.last_path, log.history_path, log.identity_path)
+    before = [path.read_bytes() for path in paths]
     cfg = config_mod.default_config()
     cfg.editor = fake_editor("truncate", "0")
     config_mod.save_config(cfg)
@@ -747,6 +789,8 @@ def test_restore_partial_all_rows_removed_is_zero_item_success(
     assert "恢复完成: 成功 0 / 失败 0 / 无变化 0 / 总计 0" in capsys.readouterr().out
     assert old.exists() is False
     assert new.read_text(encoding="utf-8") == "content-0"
+    assert [path.read_bytes() for path in paths] == before
+    assert not log.undo_path.exists()
 
 
 def test_restore_partial_rejects_modified_record_before_moving(

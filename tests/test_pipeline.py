@@ -909,25 +909,129 @@ def test_restore_rejects_changed_snapshot_before_moving(tmp_path):
     assert len(log.restore_snapshot().entries) == 2
 
 
-def test_legacy_last_and_history_import_only_once(tmp_path):
+@pytest.mark.parametrize("has_unmatched_history", [False, True])
+def test_legacy_last_imports_only_last_without_matching_history(
+    tmp_path, has_unmatched_history
+):
     log = RenameLogger(tmp_path / "logs")
     log.log_dir.mkdir()
     old, new = tmp_path / "old", tmp_path / "new"
     new.write_text("content", encoding="utf-8")
-    last_bytes = f"{old}{SEPARATOR}{new}\n".encode("utf-8")
+    last_bytes = f"{old}{SEPARATOR}{new}\n".encode()
     log.last_path.write_bytes(last_bytes)
+    if has_unmatched_history:
+        log.history_path.write_bytes(last_bytes + b"other-old<-->other-new\n")
 
     result = restore(log)
     assert result.success == [(str(new), str(old))]
     assert result.identity_warnings
     assert log.last_path.read_bytes() == last_bytes
     assert restore(log).total == 0
+    assert restore(log, all_history=True).total == 0
 
-    second_old, second_new = tmp_path / "old2", tmp_path / "new2"
-    second_new.write_text("content2", encoding="utf-8")
-    history_bytes = f"{second_old}{SEPARATOR}{second_new}\n".encode("utf-8")
+
+@pytest.mark.parametrize("all_history", [False, True])
+def test_legacy_last_preserves_matching_history_prefix_and_identities(
+    tmp_path, all_history
+):
+    log = RenameLogger(tmp_path / "logs")
+    old, new, held = (tmp_path / name for name in ("old", "new", "held"))
+    log.begin_session()
+    _rename_one(log, old, new, "older")
+    new.rename(held)
+    log.last_path.write_bytes(b"")
+    _rename_one(log, old, new, "latest")
+    pair = (str(old), str(new))
+    older_identity, latest_identity = log.read_identities([pair, pair])
+    assert older_identity is not None and latest_identity is not None
+    assert older_identity != latest_identity
+    paths = (log.last_path, log.history_path, log.identity_path)
+    before = [path.read_bytes() for path in paths]
+
+    snapshot = log.restore_snapshot()
+    assert snapshot.pairs == [pair]
+    assert snapshot.entries[0].identity == latest_identity
+    assert restore(log, snapshot=snapshot).success == [(str(new), str(old))]
+    assert old.read_text(encoding="utf-8") == "latest"
+    remaining = log.restore_snapshot(all_history=all_history)
+    assert remaining.pairs == [pair]
+    assert remaining.entries[0].identity == older_identity
+    old.unlink()
+    held.rename(new)
+
+    assert restore(log, snapshot=remaining).success == [(str(new), str(old))]
+    assert old.read_text(encoding="utf-8") == "older"
+    assert restore(log, all_history=True).total == 0
+    assert [path.read_bytes() for path in paths] == before
+
+
+@pytest.mark.parametrize("last_exists", [False, True])
+@pytest.mark.parametrize("rename_outcome", ["noop", "success", "failure"])
+def test_first_rename_archives_history_without_last(
+    tmp_path, isolated_config, monkeypatch, last_exists, rename_outcome
+):
+    log = RenameLogger(config_mod.log_dir())
+    log.log_dir.mkdir(parents=True)
+    old, renamed = tmp_path / "old.txt", tmp_path / "renamed.txt"
+    source, target = tmp_path / "source.txt", tmp_path / "target.txt"
+    renamed.write_text("older", encoding="utf-8")
+    source.write_text("latest", encoding="utf-8")
+    history_bytes = f"{old}{SEPARATOR}{renamed}\n".encode()
     log.history_path.write_bytes(history_bytes)
-    log.undo_path.unlink()
+    if last_exists:
+        log.last_path.write_bytes(b"")
+    rules = []
+    if rename_outcome != "noop":
+        rules.append(Rule(scope="stem", kind="replace", find="source", replace="target"))
+    cfg = _cfg(tmp_path, open_editor=False, auto_rules=rules)
+
+    assert log.restore_snapshot().pairs == []
+    assert log.restore_snapshot(all_history=True).pairs == [(str(old), str(renamed))]
+    with monkeypatch.context() as patch:
+        if rename_outcome == "failure":
+            def fail_move(_old, _target):
+                raise OSError("simulated move failure")
+
+            patch.setattr(Renamer, "_move_available", staticmethod(fail_move))
+        result = RenamePipeline(cfg).run_editor_mode([str(source)]).result
+    assert log.history_path.read_bytes().startswith(history_bytes)
+    if rename_outcome == "success":
+        assert result.success == [(str(source), str(target))]
+        assert restore(log).success == [(str(target), str(source))]
+        assert renamed.exists()
+    elif rename_outcome == "failure":
+        assert result.failed == [(str(source), str(target), "simulated move failure")]
+    else:
+        assert result.skipped == [str(source)]
+
+    assert restore(log).success == [(str(renamed), str(old))]
+    assert restore(log, all_history=True).total == 0
+    assert old.read_text(encoding="utf-8") == "older"
+    assert source.read_text(encoding="utf-8") == "latest"
+
+
+def test_legacy_history_retries_only_failed_entries(tmp_path):
+    log = RenameLogger(tmp_path / "logs")
+    log.log_dir.mkdir()
+    first_old, first_new, second_old, second_new = (
+        tmp_path / name
+        for name in ("first-old", "first-new", "second-old", "second-new")
+    )
+    first_new.write_text("first", encoding="utf-8")
+    history_bytes = (
+        f"{first_old}{SEPARATOR}{first_new}\n{second_old}{SEPARATOR}{second_new}\n"
+    ).encode()
+    log.history_path.write_bytes(history_bytes)
+
+    result = restore(log, all_history=True)
+    assert result.success == [(str(first_new), str(first_old))]
+    assert [(old, new) for old, new, _ in result.failed] == [
+        (str(second_new), str(second_old))
+    ]
+    remaining = log.restore_snapshot(all_history=True)
+    assert remaining.pairs == [(str(second_old), str(second_new))]
+    second_new.write_text("second", encoding="utf-8")
+
     result = restore(log, all_history=True)
     assert result.success == [(str(second_new), str(second_old))]
     assert log.history_path.read_bytes() == history_bytes

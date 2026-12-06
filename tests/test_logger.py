@@ -111,6 +111,7 @@ def test_begin_session_crash_retry_does_not_duplicate_archive(
     logger, monkeypatch, crash_point
 ):
     logger.begin_session()
+    logger.history_path.write_bytes(b"older<-->older-new\n")
     logger.record("a", "b")
     if crash_point == "clear":
         write_text = Path.write_text
@@ -133,15 +134,19 @@ def test_begin_session_crash_retry_does_not_duplicate_archive(
 
     with pytest.raises(OSError, match="simulated crash"):
         logger.begin_session()
-    assert logger.undo.load().cursor == 1
+    assert logger.undo.load().cursor == 2
 
     monkeypatch.undo()
     logger.begin_session()
 
     state = logger.undo.load()
     assert state.cursor == "Last"
-    assert [session.id for session in state.sessions] == [1]
-    assert [entry.pair for entry in state.sessions[0].entries] == [("a", "b")]
+    assert [session.id for session in state.sessions] == [1, 2]
+    archived = [[entry.pair for entry in session.entries] for session in state.sessions]
+    assert archived == [
+        [("older", "older-new")],
+        [("a", "b")],
+    ]
     assert logger.last_path.read_bytes() == b""
 
 

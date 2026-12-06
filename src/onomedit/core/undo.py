@@ -95,7 +95,8 @@ class RestoreGroup:
 class RestoreSnapshot:
     groups: tuple[RestoreGroup, ...]
     all_history: bool
-    journal_bytes: bytes | None
+    last_bytes: bytes | None
+    history_bytes: bytes | None
     identity_bytes: bytes | None
     undo_bytes: bytes | None
 

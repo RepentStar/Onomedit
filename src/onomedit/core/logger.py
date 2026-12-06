@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+from dataclasses import replace
 from pathlib import Path
 
 from onomedit.core.undo import (
@@ -14,7 +15,9 @@ from onomedit.core.undo import (
     RestoreSnapshot,
     UndoEntry,
     UndoSession,
+    UndoState,
     UndoStore,
+    parse_state,
     read_optional,
 )
 from onomedit.i18n import tr
@@ -51,18 +54,29 @@ class RenameLogger:
     def begin_session(self) -> None:
         """开始一次重命名会话：幂等归档旧会话并清空最近一次日志。"""
         with self.operation_lock():
-            state = self.undo.load()
-            last_bytes = read_optional(self.last_path)
-            had_undo = self.undo.read_bytes() is not None
-            if state.cursor == "Last" and last_bytes:
-                pairs = self._parse_pairs(last_bytes)
-                session = self._new_session(state, pairs, read_optional(self.identity_path))
-                state.sessions.append(session)
-                state.cursor = session.id
-                self.undo.save(state)
-                had_undo = True
+            undo_bytes = self.undo.read_bytes()
+            state = parse_state(undo_bytes)
+            if state.cursor == "Last":
+                last_pairs = self._parse_pairs(read_optional(self.last_path))
+                history_bytes = (
+                    read_optional(self.history_path) if not undo_bytes else None
+                )
+                if last_pairs or history_bytes:
+                    identity_bytes = read_optional(self.identity_path)
+                    if last_pairs:
+                        session = self._archive_last(
+                            state, last_pairs, history_bytes, identity_bytes
+                        )
+                    else:
+                        entries = self._entries(
+                            self._parse_pairs(history_bytes), identity_bytes
+                        )
+                        session = self._append_session(state, entries) if entries else None
+                    if session is not None:
+                        state.cursor = session.id
+                        self.undo.save(state)
             self.last_path.write_text("", encoding="utf-8")
-            if had_undo or state.cursor != "Last":
+            if undo_bytes is not None or state.cursor != "Last":
                 state.cursor = "Last"
                 self.undo.save(state)
             self._session_open = True
@@ -153,15 +167,15 @@ class RenameLogger:
 
     def _restore_snapshot(self, all_history: bool) -> RestoreSnapshot:
         undo_bytes = self.undo.read_bytes()
-        state = self.undo.load()
+        state = parse_state(undo_bytes)
         legacy_history = all_history and not undo_bytes
-        journal_path = self.history_path if legacy_history else self.last_path
-        journal_bytes = read_optional(journal_path)
+        last_bytes = read_optional(self.last_path)
+        history_bytes = read_optional(self.history_path)
         identity_bytes = read_optional(self.identity_path)
         groups: list[RestoreGroup] = []
 
         if legacy_history:
-            entries = self._entries(self._parse_pairs(journal_bytes), identity_bytes)
+            entries = self._entries(self._parse_pairs(history_bytes), identity_bytes)
             if entries:
                 groups.append(RestoreGroup(None, "history", entries))
         elif all_history:
@@ -169,11 +183,11 @@ class RenameLogger:
                 if session.entries:
                     groups.append(RestoreGroup(session.id, None, tuple(session.entries)))
             if state.cursor == "Last":
-                entries = self._entries(self._parse_pairs(journal_bytes), identity_bytes)
+                entries = self._entries(self._parse_pairs(last_bytes), identity_bytes)
                 if entries:
                     groups.append(RestoreGroup(None, "last", entries))
         elif state.cursor == "Last":
-            entries = self._entries(self._parse_pairs(journal_bytes), identity_bytes)
+            entries = self._entries(self._parse_pairs(last_bytes), identity_bytes)
             if entries:
                 groups.append(RestoreGroup(None, "last", entries))
             else:
@@ -191,33 +205,37 @@ class RenameLogger:
         return RestoreSnapshot(
             tuple(groups),
             all_history,
-            journal_bytes,
+            last_bytes,
+            history_bytes,
             identity_bytes,
             undo_bytes,
         )
 
     def _verify_restore_snapshot(self, snapshot: RestoreSnapshot) -> None:
-        legacy_history = snapshot.all_history and not snapshot.undo_bytes
-        journal_path = self.history_path if legacy_history else self.last_path
         if (
-            read_optional(journal_path) != snapshot.journal_bytes
+            read_optional(self.last_path) != snapshot.last_bytes
+            or read_optional(self.history_path) != snapshot.history_bytes
             or read_optional(self.identity_path) != snapshot.identity_bytes
             or self.undo.read_bytes() != snapshot.undo_bytes
         ):
             raise ValueError(tr("恢复日志已变化，请重新检查并确认"))
 
     def _materialize_restore(self, snapshot: RestoreSnapshot) -> list[RestoreGroup]:
-        state = self.undo.load()
+        state = parse_state(snapshot.undo_bytes)
         materialized = []
         for group in snapshot.groups:
-            session_id = group.session_id
-            if session_id is None:
-                session_id = state.next_session_id
-                state.next_session_id += 1
-                state.sessions.append(UndoSession(session_id, list(group.entries)))
+            if group.session_id is not None:
+                session = state.session(group.session_id)
+            elif group.source == "last" and not snapshot.undo_bytes:
+                session = self._archive_last(
+                    state,
+                    [entry.pair for entry in group.entries],
+                    snapshot.history_bytes,
+                    snapshot.identity_bytes,
+                )
             else:
-                state.session(session_id)
-            materialized.append(RestoreGroup(session_id, None, group.entries))
+                session = self._append_session(state, group.entries)
+            materialized.append(RestoreGroup(session.id, None, tuple(session.entries)))
         if materialized:
             state.cursor = materialized[-1].session_id
             self.undo.save(state)
@@ -237,15 +255,36 @@ class RenameLogger:
             state.cursor = state.sessions[-1].id if state.sessions else "Done"
         self.undo.save(state)
 
-    def _new_session(
+    def _archive_last(
         self,
-        state,
-        pairs: list[tuple[str, str]],
+        state: UndoState,
+        last_pairs: list[tuple[str, str]],
+        history_bytes: bytes | None,
         identity_bytes: bytes | None,
+    ) -> UndoSession:
+        history = self._parse_pairs(history_bytes)
+        prefix_size = len(history) - len(last_pairs)
+        if prefix_size > 0 and history[prefix_size:] == last_pairs:
+            # 先按完整历史配对，避免较早会话用到同一路径的新身份。
+            entries = self._entries(history, identity_bytes)
+            self._append_session(state, entries[:prefix_size])
+            last_entries = tuple(
+                replace(entry, id=index)
+                for index, entry in enumerate(entries[prefix_size:])
+            )
+        else:
+            last_entries = self._entries(last_pairs, identity_bytes)
+        return self._append_session(state, last_entries)
+
+    @staticmethod
+    def _append_session(
+        state: UndoState, entries: tuple[UndoEntry, ...]
     ) -> UndoSession:
         session_id = state.next_session_id
         state.next_session_id += 1
-        return UndoSession(session_id, list(self._entries(pairs, identity_bytes)))
+        session = UndoSession(session_id, list(entries))
+        state.sessions.append(session)
+        return session
 
     def _entries(
         self, pairs: list[tuple[str, str]], identity_bytes: bytes | None
