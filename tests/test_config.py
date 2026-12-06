@@ -2,6 +2,7 @@
 
 import pytest
 
+from onomedit.core import collection
 from onomedit.core import config as config_mod
 from onomedit.core.rules import Rule
 
@@ -105,6 +106,100 @@ def test_set_value_errors(isolated_config):
         config_mod.set_value(cfg, "exclude.hidden", "maybe")
 
 
+@pytest.mark.parametrize(
+    ("key", "raw"),
+    [
+        ("path_type", "invalid"),
+        ("sort_by", "invalid"),
+        ("subdirs_depth", "-1"),
+        ("editor_timeout", "0"),
+        ("editor_timeout", "-0.5"),
+    ],
+)
+def test_set_value_rejects_invalid_semantics_without_mutating(isolated_config, key, raw):
+    cfg = config_mod.default_config()
+    before = config_mod.to_dict(cfg)
+
+    with pytest.raises(ValueError, match=key):
+        config_mod.set_value(cfg, key, raw)
+
+    assert config_mod.to_dict(cfg) == before
+
+
+@pytest.mark.parametrize(
+    ("key", "raw"),
+    [
+        ("path_type", "invalid"),
+        ("sort_by", "invalid"),
+        ("subdirs_depth", "-1"),
+        ("editor_timeout", "0"),
+    ],
+)
+def test_config_set_invalid_semantics_preserves_file_bytes(
+    isolated_config, capsys, key, raw
+):
+    from onomedit.cli import main
+
+    cfg = config_mod.default_config()
+    cfg.editor = "configured-editor"
+    config_mod.save_config(cfg)
+    path = config_mod.config_path()
+    original = path.read_bytes()
+
+    assert main(["config", "set", key, raw]) == 1
+
+    assert capsys.readouterr().err
+    assert path.read_bytes() == original
+
+
+def test_set_value_accepts_semantic_boundaries(isolated_config):
+    cfg = config_mod.default_config()
+
+    config_mod.set_value(cfg, "path_type", config_mod.PATH_TYPES[0])
+    config_mod.set_value(cfg, "sort_by", collection.SORT_BY_CHOICES[0])
+    config_mod.set_value(cfg, "subdirs_depth", "0")
+    config_mod.set_value(cfg, "editor_timeout", "0.25")
+
+    assert cfg.subdirs_depth == 0
+    assert cfg.editor_timeout == 0.25
+
+
+def test_gui_settings_rejects_invalid_value_without_saving_or_closing(
+    isolated_config, monkeypatch
+):
+    from onomedit.gui import settings as settings_mod
+
+    class Value:
+        def get(self):
+            return "-1"
+
+    cfg = config_mod.default_config()
+    config_mod.save_config(cfg)
+    path = config_mod.config_path()
+    original = path.read_bytes()
+    window = object.__new__(settings_mod.SettingsWindow)
+    window.cfg = cfg
+    window._vars = {"subdirs_depth": Value()}
+    errors = []
+    closed = []
+    monkeypatch.setattr(
+        settings_mod,
+        "messagebox",
+        type("MessageBox", (), {"showerror": lambda *a, **kw: errors.append((a, kw))}),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        settings_mod.SettingsWindow, "destroy", lambda self: closed.append(True)
+    )
+
+    window._save()
+
+    assert errors
+    assert not closed
+    assert cfg.subdirs_depth == 0
+    assert path.read_bytes() == original
+
+
 def test_set_value_auto_rules_json(isolated_config):
     cfg = config_mod.default_config()
     raw = '[{"scope": "stem", "kind": "replace", "find": "a", "replace": "b"}]'
@@ -170,6 +265,18 @@ def test_load_config_keeps_configured_editor(isolated_config, monkeypatch):
     monkeypatch.setattr(config_mod, "detect_default_editor", lambda: "notepad")
     cfg = config_mod.load_config()
     assert cfg.editor == "myeditor"
+
+
+def test_load_config_keeps_legacy_semantic_values(isolated_config):
+    path = config_mod.config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = b'{"editor": "configured-editor", "path_type": "legacy-custom"}'
+    path.write_bytes(raw)
+
+    cfg = config_mod.load_config()
+
+    assert cfg.path_type == "legacy-custom"
+    assert path.read_bytes() == raw
 
 
 def _fake_which(available: set[str]):

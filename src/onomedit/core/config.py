@@ -284,6 +284,38 @@ def _coerce(raw: str, current) -> object:
     return raw
 
 
+def validate_config_value(dotted_path: str, value: object) -> None:
+    """Validate semantic constraints for values being updated by the user."""
+    if dotted_path == "path_type" and value not in PATH_TYPES:
+        raise ValueError(
+            f"path_type {value!r} is not supported; choose from: {', '.join(PATH_TYPES)}"
+        )
+    if dotted_path == "sort_by":
+        from onomedit.core.collection import SORT_BY_CHOICES
+
+        if value not in SORT_BY_CHOICES:
+            raise ValueError(
+                f"sort_by {value!r} is not supported; choose from: "
+                f"{', '.join(SORT_BY_CHOICES)}"
+            )
+    if dotted_path == "subdirs_depth" and (
+        isinstance(value, bool) or not isinstance(value, int) or value < 0
+    ):
+        raise ValueError(f"subdirs_depth {value!r} must be an integer >= 0")
+    if dotted_path == "editor_timeout" and (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or value <= 0
+    ):
+        raise ValueError(f"editor_timeout {value!r} must be greater than 0")
+
+
+def validate_config(cfg: Config) -> None:
+    """Validate all user-editable semantic constraints on a configuration."""
+    for key in ("path_type", "sort_by", "subdirs_depth", "editor_timeout"):
+        validate_config_value(key, getattr(cfg, key))
+
+
 def set_value(cfg: Config, dotted_path: str, raw: str) -> str:
     """按点路径设置配置项（如 ``exclude.hidden``），返回描述信息。
 
@@ -324,6 +356,7 @@ def set_value(cfg: Config, dotted_path: str, raw: str) -> str:
     # auto_rules 走规则反序列化
     if dotted_path == "auto_rules" and isinstance(value, list):
         value = [rule_from_dict(item) for item in value]
+    validate_config_value(dotted_path, value)
     if isinstance(obj, (Config, ExcludeOptions, PreviewOptions, SafetyOptions)):
         setattr(obj, parts[-1], value)
     else:

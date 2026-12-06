@@ -1,12 +1,14 @@
 """CLI：rename 参数解析与 restore 确认。"""
 
 import io
+import argparse
 from contextvars import copy_context
 from pathlib import Path
 
 import pytest
 
 from onomedit.cli import build_parser
+from onomedit.core import collection
 from onomedit.core import config as config_mod
 from onomedit.core.logger import RenameLogger
 
@@ -29,6 +31,61 @@ def test_rename_exclude_repeated_group_accumulates():
 def test_rename_exclude_invalid_tag_rejected():
     with pytest.raises(SystemExit):
         build_parser().parse_args(["rename", "a.txt", "--exclude", "zzz"])
+
+
+def test_parser_registration_preserves_subcommands_and_key_contracts():
+    parser = build_parser()
+    command_action = next(
+        action for action in parser._actions if isinstance(action, argparse._SubParsersAction)
+    )
+    commands = command_action.choices
+    assert set(commands) == {
+        "help",
+        "config",
+        "rename",
+        "restore",
+        "history",
+        "gui",
+        "version",
+        "completion",
+    }
+
+    config_parser = commands["config"]
+    config_subparsers = next(
+        action
+        for action in config_parser._actions
+        if isinstance(action, argparse._SubParsersAction)
+    )
+    config_commands = config_subparsers.choices
+    config_set = config_commands["set"].parse_args(["editor_timeout", "30"])
+    assert (config_set.key, config_set.value) == ("editor_timeout", "30")
+    assert config_set.handler.__name__ == "_cmd_config_set"
+    assert config_commands["set-editor"].parse_args(["code", "wait"]).command == [
+        "code",
+        "wait",
+    ]
+
+    rename = commands["rename"].parse_args([])
+    assert rename.paths == []
+    assert rename.dry_run is False
+    assert rename.path_type is None
+    assert rename.timeout is None
+    assert rename.exclude is None
+    rename_actions = {action.dest: action for action in commands["rename"]._actions}
+    assert rename_actions["path_type"].choices == config_mod.PATH_TYPES
+    assert rename_actions["sort_by"].choices == collection.SORT_BY_CHOICES
+    assert rename_actions["exclude"].nargs == "+"
+    assert isinstance(rename_actions["exclude"], argparse._AppendAction)
+
+    restore = commands["restore"].parse_args([])
+    assert (restore.all, restore.partial, restore.yes) == (False, False, False)
+    assert restore.handler.__name__ == "_cmd_restore"
+
+    completion = commands["completion"]
+    shell_action = next(action for action in completion._actions if action.dest == "shell")
+    shells = shell_action.choices
+    assert completion.parse_args([shells[0]]).shell == shells[0]
+    assert completion.parse_args([shells[0]]).handler.__name__ == "_cmd_completion"
 
 
 def test_rename_exclude_all_choices_are_valid():
@@ -724,6 +781,121 @@ def test_restore_partial_rejects_modified_record_before_moving(
     captured = capsys.readouterr()
     assert captured.err
     assert "恢复完成: 成功 1" not in captured.out
+    assert not old.exists()
+    assert new.read_text(encoding="utf-8") == "content-0"
+
+
+def test_restore_partial_missing_editor_cleans_up_temp_file(
+    tmp_path, isolated_config, monkeypatch, capsys
+):
+    import onomedit.cli as cli_mod
+    import tempfile
+
+    _restore_entry(tmp_path, 0)
+    cfg = config_mod.default_config()
+    cfg.editor = ""
+    config_mod.save_config(cfg)
+    monkeypatch.setattr(config_mod, "detect_default_editor", lambda: "")
+    temp_paths = []
+    mkstemp = tempfile.mkstemp
+
+    def capture_tempfile(*args, **kwargs):
+        fd, path = mkstemp(*args, **kwargs)
+        temp_paths.append(path)
+        return fd, path
+
+    monkeypatch.setattr(tempfile, "mkstemp", capture_tempfile)
+
+    assert cli_mod.main(["restore", "--partial"]) == 1
+    assert "未配置编辑器" in capsys.readouterr().err
+    assert len(temp_paths) == 1
+    assert not Path(temp_paths[0]).exists()
+
+
+def test_restore_partial_editor_error_cleans_up_temp_file(
+    tmp_path, isolated_config, monkeypatch, fake_editor
+):
+    import onomedit.cli as cli_mod
+    import tempfile
+
+    _restore_entry(tmp_path, 0)
+    cfg = config_mod.default_config()
+    cfg.editor = fake_editor("truncate", "1")
+    config_mod.save_config(cfg)
+    temp_paths = []
+    mkstemp = tempfile.mkstemp
+
+    def capture_tempfile(*args, **kwargs):
+        fd, path = mkstemp(*args, **kwargs)
+        temp_paths.append(path)
+        return fd, path
+
+    monkeypatch.setattr(tempfile, "mkstemp", capture_tempfile)
+    monkeypatch.setattr(
+        cli_mod.editor,
+        "launch_and_wait",
+        lambda *args, **kwargs: (_ for _ in ()).throw(cli_mod.editor.EditorError("editor failed")),
+    )
+
+    with pytest.raises(cli_mod.editor.EditorError, match="editor failed"):
+        cli_mod.main(["restore", "--partial"])
+    assert len(temp_paths) == 1
+    assert not Path(temp_paths[0]).exists()
+
+
+@pytest.mark.parametrize("edited_lines", ["", "invalid record", "<-->"])
+def test_restore_partial_rejects_malformed_rows_and_cleans_up(
+    tmp_path, isolated_config, monkeypatch, fake_editor, capsys, edited_lines
+):
+    import onomedit.cli as cli_mod
+    import tempfile
+
+    _restore_entry(tmp_path, 0)
+    cfg = config_mod.default_config()
+    cfg.editor = fake_editor("exit")
+    config_mod.save_config(cfg)
+    temp_paths = []
+    mkstemp = tempfile.mkstemp
+
+    def capture_tempfile(*args, **kwargs):
+        fd, path = mkstemp(*args, **kwargs)
+        temp_paths.append(path)
+        return fd, path
+
+    monkeypatch.setattr(tempfile, "mkstemp", capture_tempfile)
+    monkeypatch.setattr(
+        cli_mod.editor,
+        "launch_and_wait",
+        lambda _cmd, path, *_args, **_kwargs: Path(path).write_text(
+            edited_lines + "\n", encoding="utf-8"
+        ),
+    )
+
+    assert cli_mod.main(["restore", "--partial"]) == 1
+    assert capsys.readouterr().err
+    assert len(temp_paths) == 1
+    assert not Path(temp_paths[0]).exists()
+
+
+def test_restore_partial_rejects_duplicate_valid_rows(
+    tmp_path, isolated_config, monkeypatch, fake_editor, capsys
+):
+    import onomedit.cli as cli_mod
+
+    _, old, new = _restore_entry(tmp_path, 0)
+    cfg = config_mod.default_config()
+    cfg.editor = fake_editor("exit")
+    config_mod.save_config(cfg)
+    monkeypatch.setattr(
+        cli_mod.editor,
+        "launch_and_wait",
+        lambda _cmd, path, *_args, **_kwargs: Path(path).write_text(
+            f"{old}<-->{new}\n{old}<-->{new}\n", encoding="utf-8"
+        ),
+    )
+
+    assert cli_mod.main(["restore", "--partial"]) == 1
+    assert capsys.readouterr().err
     assert not old.exists()
     assert new.read_text(encoding="utf-8") == "content-0"
 

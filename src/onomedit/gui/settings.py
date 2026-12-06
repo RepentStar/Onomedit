@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import copy
 import tkinter as tk
-from tkinter import ttk
+from tkinter import messagebox, ttk
 
 from onomedit.core import collection
 from onomedit.core import config as config_mod
@@ -210,7 +211,7 @@ class SettingsWindow(tk.Toplevel):
         self._vars[dotted] = var
 
     def _save(self) -> None:
-        cfg = self.cfg
+        cfg = copy.deepcopy(self.cfg)
         for dotted, var in self._vars.items():
             obj = cfg
             parts = dotted.split(".")
@@ -229,7 +230,16 @@ class SettingsWindow(tk.Toplevel):
                 setattr(obj, parts[-1], value)
             else:
                 setattr(obj, parts[-1], str(raw))
-        config_mod.save_config(cfg)
+        try:
+            config_mod.validate_config(cfg)
+        except ValueError as e:
+            messagebox.showerror(
+                tr("配置无效"), tr("错误: {error}", error=e), parent=self
+            )
+            return
+        for key, value in vars(cfg).items():
+            setattr(self.cfg, key, value)
+        config_mod.save_config(self.cfg)
         self.destroy()
 
     def _reset(self) -> None:

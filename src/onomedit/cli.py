@@ -51,13 +51,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", metavar=tr("<子命令>"))
     sub.required = True
+    _register_help_parser(sub)
+    _register_config_parsers(sub)
+    _register_rename_parser(sub)
+    _register_restore_history_parsers(sub)
+    _register_utility_parsers(sub)
+    return parser
 
+
+def _register_help_parser(sub) -> None:
     p_help = sub.add_parser(
         "help", help=tr("显示帮助信息（可指定子命令）"), add_help=False
     )
     p_help.add_argument("topic", nargs="?", help=tr("子命令名（如 rename / restore）"))
     p_help.set_defaults(handler=_cmd_help)
 
+
+def _register_config_parsers(sub) -> None:
     # config（默认查看；子操作：set / set-editor / reset）
     p_config = sub.add_parser(
         "config",
@@ -109,6 +119,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_reset.set_defaults(handler=_cmd_config_reset)
 
+
+def _register_rename_parser(sub) -> None:
     p_rename = sub.add_parser(
         "rename",
         help=tr("编辑器模式批量重命名"),
@@ -218,6 +230,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_rename.set_defaults(handler=_cmd_rename)
 
+
+def _register_restore_history_parsers(sub) -> None:
     p_restore = sub.add_parser(
         "restore",
         help=tr("恢复重命名"),
@@ -252,6 +266,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_history.add_argument("--all", action="store_true", help=tr("查看全部历史"))
     p_history.set_defaults(handler=_cmd_history)
 
+
+def _register_utility_parsers(sub) -> None:
     p_gui = sub.add_parser(
         "gui",
         help=tr("启动图形界面"),
@@ -291,8 +307,6 @@ def build_parser() -> argparse.ArgumentParser:
         help=tr("目标 shell（bash / zsh / pwsh / fish）"),
     )
     p_comp.set_defaults(handler=_cmd_completion)
-
-    return parser
 
 
 def _cmd_help(args) -> int:
@@ -492,79 +506,88 @@ def _cmd_restore(args) -> int:
     cfg = config_mod.load_config()
     log = RenameLogger(config_mod.log_dir())
     if args.partial:
-        pairs = log.read_last()
-        if not pairs:
-            print(tr("没有可恢复的记录（最近一次日志为空）"), file=sys.stderr)
-            return 1
-        lines = [f"{old}{SEPARATOR}{new}" for old, new in pairs]
-        temp_dir = cfg.temp_dir or None
-        import tempfile as _tempfile
+        return _restore_partial(log, cfg)
+    if not args.yes:
+        status = _confirm_restore(log, args.all)
+        if status is not None:
+            return status
+    return _restore_and_report(log, all_history=args.all)
 
-        fd, path = _tempfile.mkstemp(
-            prefix="onomedit_restore_", suffix=".txt", dir=temp_dir, text=True
+
+def _restore_partial(log: RenameLogger, cfg: config_mod.Config) -> int:
+    pairs = log.read_last()
+    if not pairs:
+        print(tr("没有可恢复的记录（最近一次日志为空）"), file=sys.stderr)
+        return 1
+    lines = [f"{old}{SEPARATOR}{new}" for old, new in pairs]
+    temp_dir = cfg.temp_dir or None
+    import tempfile as _tempfile
+
+    fd, path = _tempfile.mkstemp(
+        prefix="onomedit_restore_", suffix=".txt", dir=temp_dir, text=True
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            for line in lines:
+                f.write(line + "\n")
+        if not cfg.editor.strip():
+            print(
+                tr("未配置编辑器，无法进行部分恢复（先 config set-editor）"),
+                file=sys.stderr,
+            )
+            return 1
+        sig = tempfile_mgr.signature(path)
+        print(tr("请在编辑器中删去不想恢复的行，保存后退出…（{path}）", path=path))
+        editor.launch_and_wait(
+            cfg.editor,
+            path,
+            sig,
+            multi_tab=cfg.multi_tab,
+            timeout=cfg.editor_timeout,
         )
         try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-                for line in lines:
-                    f.write(line + "\n")
-            if not cfg.editor.strip():
-                print(
-                    tr("未配置编辑器，无法进行部分恢复（先 config set-editor）"),
-                    file=sys.stderr,
-                )
-                return 1
-            sig = tempfile_mgr.signature(path)
-            print(tr("请在编辑器中删去不想恢复的行，保存后退出…（{path}）", path=path))
-            editor.launch_and_wait(
-                cfg.editor,
-                path,
-                sig,
-                multi_tab=cfg.multi_tab,
-                timeout=cfg.editor_timeout,
-            )
-            try:
-                kept = tempfile_mgr.read_filtered_lines(path, len(lines))
-                available = Counter(lines)
-                for line in kept:
-                    if not line or available[line] == 0:
-                        raise ValueError(
-                            tr("筛选文件包含新增或修改的恢复记录: {line}", line=line)
-                        )
-                    available[line] -= 1
-            except (OSError, UnicodeDecodeError, ValueError) as e:
-                print(tr("错误: {error}", error=e), file=sys.stderr)
-                return 1
-        finally:
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
-        try:
-            result = restore(log, partial_lines=kept)
-        except PipelineError as e:
+            kept = tempfile_mgr.read_filtered_lines(path, len(lines))
+            available = Counter(lines)
+            for line in kept:
+                if not line or available[line] == 0:
+                    raise ValueError(
+                        tr("筛选文件包含新增或修改的恢复记录: {line}", line=line)
+                    )
+                available[line] -= 1
+        except (OSError, UnicodeDecodeError, ValueError) as e:
             print(tr("错误: {error}", error=e), file=sys.stderr)
             return 1
-    else:
-        if not args.yes:
-            pending = log.read_history() if args.all else log.read_last()
-            print(tr("本次将恢复 {count} 条记录", count=len(pending)))
-            try:
-                print(tr("确认执行恢复? [y/N] "), end="", flush=True)
-                response = input()
-            except EOFError:
-                response = ""
-            except OSError as e:
-                print(tr("错误: {error}", error=e), file=sys.stderr)
-                return 1
-            if response.strip().lower() not in {"y", "yes"}:
-                print(tr("已取消恢复"))
-                return 0
+    finally:
         try:
-            result = restore(log, all_history=args.all)
-        except PipelineError as e:
-            print(tr("错误: {error}", error=e), file=sys.stderr)
-            return 1
+            os.unlink(path)
+        except OSError:
+            pass
+    return _restore_and_report(log, partial_lines=kept)
 
+
+def _confirm_restore(log: RenameLogger, all_history: bool) -> int | None:
+    pending = log.read_history() if all_history else log.read_last()
+    print(tr("本次将恢复 {count} 条记录", count=len(pending)))
+    try:
+        print(tr("确认执行恢复? [y/N] "), end="", flush=True)
+        response = input()
+    except EOFError:
+        response = ""
+    except OSError as e:
+        print(tr("错误: {error}", error=e), file=sys.stderr)
+        return 1
+    if response.strip().lower() not in {"y", "yes"}:
+        print(tr("已取消恢复"))
+        return 0
+    return None
+
+
+def _restore_and_report(log: RenameLogger, **options) -> int:
+    try:
+        result = restore(log, **options)
+    except PipelineError as e:
+        print(tr("错误: {error}", error=e), file=sys.stderr)
+        return 1
     print(
         tr(
             "恢复完成: 成功 {success} / 失败 {failed} / 无变化 {skipped} / 总计 {total}",
