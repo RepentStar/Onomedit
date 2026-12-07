@@ -21,6 +21,7 @@ from onomedit.core.pipeline import (
     find_duplicate_targets,
     restore,
 )
+from onomedit.core.restore_report import restore_report
 from onomedit.gui.listview import ListWindow
 from onomedit.gui.settings import SettingsWindow
 from onomedit.i18n import set_language, tr
@@ -257,6 +258,7 @@ class MainWindow:
             self._warn_duplicate_targets(exc)
         else:
             self._status.configure(text=tr("出错: {error}", error=exc))
+            messagebox.showerror(tr("操作已中止"), str(exc), parent=self.root)
 
     def _warn_duplicate_targets(self, exc: DuplicateTargetError) -> None:
         """目标重名警告：状态栏摘要 + 弹窗详情（路径分行展示，可读性好）。"""
@@ -282,8 +284,12 @@ class MainWindow:
                 # 防御性兜底：worker 已预检，此处再触发则警告并中止且不退出
                 self._warn_duplicate_targets(e)
                 return
-            except OSError as e:
-                self._status.configure(text=tr("无法初始化恢复日志: {error}", error=e))
+            except (OSError, ValueError) as e:
+                summary = (
+                    tr("无法初始化恢复日志: {error}", error=e) + "\n" + tr("操作已中止")
+                )
+                self._status.configure(text=summary)
+                messagebox.showerror(tr("操作已中止"), summary, parent=self.root)
                 return
             self._show_result(result)
             self._maybe_exit_after()
@@ -313,9 +319,7 @@ class MainWindow:
         )
         if result.log_errors:
             status += tr("；恢复日志不完整: {count} 项", count=len(result.log_errors))
-        self._status.configure(
-            text=status
-        )
+        self._status.configure(text=status)
 
     def _maybe_exit_after(self) -> None:
         """配置「完成后退出」开启时，短暂展示结果后关闭主窗口。"""
@@ -334,16 +338,18 @@ class MainWindow:
             self._warn_duplicate_targets(e)
             return
         except (PipelineError, OSError, ValueError) as e:
-            self._status.configure(text=tr("错误: {error}", error=e))
-            return
-        self._status.configure(
-            text=tr(
-                "恢复完成: 成功 {success} / 失败 {failed} / 无变化 {skipped}",
-                success=len(result.success),
-                failed=len(result.failed),
-                skipped=len(result.skipped),
+            summary = (
+                tr("错误: {error}", error=e) + "\n" + tr("恢复已中止，文件移动数: 0")
             )
-        )
+            self._status.configure(text=summary)
+            messagebox.showerror(tr("恢复操作详情"), summary, parent=self.root)
+            return
+        summary, details = restore_report(result)
+        self._status.configure(text="\n".join([summary, *result.identity_warnings]))
+        if result.failed or result.log_errors or result.state_errors:
+            messagebox.showerror(
+                tr("恢复操作详情"), "\n".join([summary, *details]), parent=self.root
+            )
 
     def _open_settings(self) -> None:
         SettingsWindow(self.root, cfg=self.cfg)

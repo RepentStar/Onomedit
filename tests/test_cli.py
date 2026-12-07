@@ -1,7 +1,8 @@
 """CLI：rename 参数解析与 restore 确认。"""
 
-import io
 import argparse
+import io
+import json
 from contextvars import copy_context
 from pathlib import Path
 
@@ -36,7 +37,9 @@ def test_rename_exclude_invalid_tag_rejected():
 def test_parser_registration_preserves_subcommands_and_key_contracts():
     parser = build_parser()
     command_action = next(
-        action for action in parser._actions if isinstance(action, argparse._SubParsersAction)
+        action
+        for action in parser._actions
+        if isinstance(action, argparse._SubParsersAction)
     )
     commands = command_action.choices
     assert set(commands) == {
@@ -82,7 +85,9 @@ def test_parser_registration_preserves_subcommands_and_key_contracts():
     assert restore.handler.__name__ == "_cmd_restore"
 
     completion = commands["completion"]
-    shell_action = next(action for action in completion._actions if action.dest == "shell")
+    shell_action = next(
+        action for action in completion._actions if action.dest == "shell"
+    )
     shells = shell_action.choices
     assert completion.parse_args([shells[0]]).shell == shells[0]
     assert completion.parse_args([shells[0]]).handler.__name__ == "_cmd_completion"
@@ -258,8 +263,13 @@ def test_cmd_rename_recursive_matches_only_reports(
     # --depth 0 关闭目录展开，仍需递归匹配文件名模式。
     args = build_parser().parse_args(
         [
-            "rename", str(root / "report*.docx"), flag,
-            "--no-editor", "--dry-run", "--depth", "0",
+            "rename",
+            str(root / "report*.docx"),
+            flag,
+            "--no-editor",
+            "--dry-run",
+            "--depth",
+            "0",
         ]
     )
     assert cli_mod._cmd_rename(args) == 0
@@ -267,7 +277,9 @@ def test_cmd_rename_recursive_matches_only_reports(
     for report in reports:
         assert str(report) in output
     assert str(other) not in output
-    assert all(path.read_text(encoding="utf-8") == "original" for path in reports + [other])
+    assert all(
+        path.read_text(encoding="utf-8") == "original" for path in reports + [other]
+    )
     assert config_mod.config_path().read_bytes() == config_before
 
 
@@ -588,6 +600,21 @@ def _restore_entry_with_legacy_history(tmp_path):
     log.history_path.write_bytes(
         b"older<-->older-target\n" + log.history_path.read_bytes()
     )
+    log.identity_path.write_bytes(
+        (
+            json.dumps(
+                {
+                    "version": 1,
+                    "old": "older",
+                    "new": "older-target",
+                    "identity": None,
+                    "legacy": True,
+                }
+            )
+            + "\n"
+        ).encode()
+        + log.identity_path.read_bytes()
+    )
     return log, old, new
 
 
@@ -704,16 +731,15 @@ def test_restore_yes_skips_confirmation(
     assert not new.exists()
 
 
-@pytest.mark.parametrize(
-    "args", [["--yes"], ["--all", "--yes"], [], ["--partial"]]
-)
+@pytest.mark.parametrize("args", [["--yes"], ["--all", "--yes"], [], ["--partial"]])
 def test_restore_empty_stack_reports_nothing_to_restore(
     isolated_config, monkeypatch, capsys, args
 ):
     import onomedit.cli as cli_mod
 
     monkeypatch.setattr(
-        "builtins.input", lambda: pytest.fail("empty restore must not read confirmation")
+        "builtins.input",
+        lambda: pytest.fail("empty restore must not read confirmation"),
     )
 
     assert cli_mod.main(["restore", *args]) == 0
@@ -860,7 +886,9 @@ def test_restore_partial_editor_error_cleans_up_temp_file(
     monkeypatch.setattr(
         cli_mod.editor,
         "launch_and_wait",
-        lambda *args, **kwargs: (_ for _ in ()).throw(cli_mod.editor.EditorError("editor failed")),
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            cli_mod.editor.EditorError("editor failed")
+        ),
     )
 
     with pytest.raises(cli_mod.editor.EditorError, match="editor failed"):
@@ -926,9 +954,7 @@ def test_restore_partial_rejects_duplicate_valid_rows(
     assert new.read_text(encoding="utf-8") == "content-0"
 
 
-def test_restore_english_confirmation(
-    tmp_path, isolated_config, monkeypatch, capsys
-):
+def test_restore_english_confirmation(tmp_path, isolated_config, monkeypatch, capsys):
     import onomedit.cli as cli_mod
 
     cfg = config_mod.default_config()
@@ -1045,9 +1071,11 @@ def test_restore_corrupt_undo_returns_error_without_moving(
 
 
 def test_gui_restore_reports_empty_stack_and_state_errors(
-    tmp_path, isolated_config
+    tmp_path, isolated_config, monkeypatch
 ):
-    from onomedit.gui.app import MainWindow
+    from onomedit.gui.app import MainWindow, messagebox
+
+    monkeypatch.setattr(messagebox, "showerror", lambda *_args, **_kwargs: None)
 
     class Status:
         text = ""
@@ -1056,6 +1084,7 @@ def test_gui_restore_reports_empty_stack_and_state_errors(
             self.text = values["text"]
 
     window = MainWindow.__new__(MainWindow)
+    window.root = None
     window._status = Status()
     window._restore_last()
     assert window._status.text == "没有可恢复的记录"

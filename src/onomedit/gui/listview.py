@@ -158,8 +158,12 @@ class ListWindow(tk.Toplevel):
             self._status.configure(text=e.summary)
             messagebox.showwarning(tr("目标重名，已中止"), str(e), parent=self)
             return
-        except OSError as e:
-            self._status.configure(text=tr("无法初始化恢复日志: {error}", error=e))
+        except (OSError, ValueError) as e:
+            summary = (
+                tr("无法初始化恢复日志: {error}", error=e) + "\n" + tr("操作已中止")
+            )
+            self._status.configure(text=summary)
+            messagebox.showerror(tr("操作已中止"), summary, parent=self)
             return
         self._executed = True
         text = tr(

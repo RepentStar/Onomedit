@@ -2,6 +2,8 @@
 
 import os
 import threading
+import time
+from types import SimpleNamespace
 
 import pytest
 from conftest import fake_editor_cmd
@@ -169,3 +171,56 @@ def test_status_callback_receives_messages(tmp_path):
     )
     assert tempfile_mgr.changed(sig, tempfile_mgr.signature(p))
     assert any("多标签模式" in message for message in messages)
+
+
+def test_launcher_shares_original_deadline(tmp_path):
+    """T-03: process wait must not grant a fresh save timeout."""
+    p = _write(tmp_path)
+    start = time.monotonic()
+    with pytest.raises(EditorTimeoutError):
+        editor.launch_and_wait(
+            fake_editor_cmd("sleep", "0.45"), p, tempfile_mgr.signature(p), timeout=0.7
+        )
+    elapsed = time.monotonic() - start
+    print(f"launcher total wait: {elapsed:.3f}s (T=0.7s)")
+    assert elapsed < 1.05
+
+
+@pytest.mark.parametrize("observation", ["process", "signature", "process_signature"])
+@pytest.mark.parametrize("when", ["before", "during"])
+@pytest.mark.parametrize("overrun", [0.0, 0.001])
+def test_completion_at_deadline_aborts(
+    tmp_path, monkeypatch, observation, when, overrun
+):
+    """T-05,T-06: completion observation before/after the boundary is checked."""
+    p = _write(tmp_path)
+    sig = tempfile_mgr.signature(p)
+    clock = SimpleNamespace(now=0.0)
+
+    def completed():
+        if when == "during" and observation == "process":
+            clock.now = 1.0 + overrun
+        return 0
+
+    def saved(_path):
+        if when == "during":
+            clock.now = 1.0 + overrun
+        return (sig[0], sig[1] + 1)
+
+    def spawn(*_args, **_kwargs):
+        if when == "before":
+            clock.now = 1.0 + overrun
+        return SimpleNamespace(pid=0, poll=completed)
+
+    monkeypatch.setattr(editor.time, "monotonic", lambda: clock.now)
+    monkeypatch.setattr(editor, "_focus_editor_window", lambda _pid: None)
+    monkeypatch.setattr(editor.subprocess, "Popen", spawn)
+    monkeypatch.setattr(editor.tempfile_mgr, "signature", saved)
+    with pytest.raises(EditorTimeoutError):
+        editor.launch_and_wait(
+            fake_editor_cmd("exit"),
+            p,
+            sig,
+            multi_tab=observation == "signature",
+            timeout=1,
+        )

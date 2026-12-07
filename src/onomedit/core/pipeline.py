@@ -83,6 +83,7 @@ class RenameResult:
     failed: list[tuple[str, str, str]] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
     log_errors: list[str] = field(default_factory=list)
+    state_errors: list[str] = field(default_factory=list)
     identity_warnings: list[str] = field(default_factory=list)
 
     @property
@@ -337,7 +338,12 @@ class Renamer:
                 else:
                     self.log.record(old, new)
             except (OSError, ValueError) as exc:
-                self.result.log_errors.append(f"{old} -> {new}: {exc}")
+                errors = (
+                    self.result.state_errors
+                    if self._restore_mode
+                    else self.result.log_errors
+                )
+                errors.append(f"{old} -> {new}: {exc}")
 
     def _log_error(self, message: str) -> None:
         if self.log:
@@ -394,7 +400,8 @@ def restore(
             result.failed.extend(current.failed)
             result.skipped.extend(current.skipped)
             result.log_errors.extend(current.log_errors)
-            if current.failed or current.log_errors:
+            result.state_errors.extend(current.state_errors)
+            if current.failed or current.log_errors or current.state_errors:
                 break
         return result
 
@@ -538,9 +545,7 @@ class RenamePipeline:
             pairs.append((item.full, full))
         return pairs
 
-    def _apply_plan_rules(
-        self, full: str, item: PathItem, env: envvars.EnvVars
-    ) -> str:
+    def _apply_plan_rules(self, full: str, item: PathItem, env: envvars.EnvVars) -> str:
         if not self.cfg.apply_rules:
             return full
         if self.cfg.enable_auto_rules:
@@ -554,9 +559,7 @@ class RenamePipeline:
                     validate_target(full)
         if self.cfg.enable_envvars:
             pi = PathItem(full, is_dir=item.is_dir)
-            context = envvars.EnvContext(
-                file=item.full, clip_text=self.clipboard_text
-            )
+            context = envvars.EnvContext(file=item.full, clip_text=self.clipboard_text)
             new_name = env.expand(pi.name, context=context)
             if self.absolute:
                 validate_name_segment(new_name)
@@ -629,15 +632,17 @@ class RenamePipeline:
                 if any(not move.skipped for move in moves):
                     pathitem.require_rename_no_replace()
                 log.begin_session()
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 raise PipelineError(str(exc)) from exc
             result = AbsoluteRenamer(log, RenameResult()).run(moves)
         else:
             log = RenameLogger(config_mod.log_dir())
             try:
                 log.begin_session()
-            except OSError as exc:
-                raise PipelineError(tr("无法初始化恢复日志: {error}", error=exc)) from exc
+            except (OSError, ValueError) as exc:
+                raise PipelineError(
+                    tr("无法初始化恢复日志: {error}", error=exc)
+                ) from exc
             result = Renamer(log=log).run(pairs)
         return PipelineOutcome(result=result, pairs=pairs, temp_path=temp_path)
 

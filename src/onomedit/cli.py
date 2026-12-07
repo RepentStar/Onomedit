@@ -5,16 +5,17 @@
 from __future__ import annotations
 
 import argparse
-from collections import Counter
 import json
 import os
 import sys
+from collections import Counter
 
 from onomedit import __version__
 from onomedit.core import collection, completion, editor, tempfile_mgr
 from onomedit.core import config as config_mod
 from onomedit.core.logger import SEPARATOR, RenameLogger
 from onomedit.core.pipeline import PipelineError, RenamePipeline, restore
+from onomedit.core.restore_report import restore_report
 from onomedit.i18n import choose, set_language, tr
 
 
@@ -171,12 +172,16 @@ def _register_rename_parser(sub) -> None:
         "--path-type", choices=config_mod.PATH_TYPES, help=tr("覆盖路径类型")
     )
     p_rename.add_argument(
-        "--absolute", action="store_true", help=tr("本次使用绝对路径编辑（仅适用于 full）")
+        "--absolute",
+        action="store_true",
+        help=tr("本次使用绝对路径编辑（仅适用于 full）"),
     )
     p_rename.add_argument(
         "--multi-tab", action="store_true", help=tr("多标签编辑器：直接轮询等保存")
     )
-    p_rename.add_argument("--timeout", type=float, help=tr("编辑器等待超时（秒），超时中止"))
+    p_rename.add_argument(
+        "--timeout", type=float, help=tr("编辑器等待超时（秒），超时中止")
+    )
     p_rename.add_argument(
         "--sort-by",
         choices=collection.SORT_BY_CHOICES,
@@ -245,7 +250,9 @@ def _register_restore_history_parsers(sub) -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         add_help=False,
     )
-    p_restore.add_argument("--all", action="store_true", help=tr("恢复全部剩余撤销记录"))
+    p_restore.add_argument(
+        "--all", action="store_true", help=tr("恢复全部剩余撤销记录")
+    )
     p_restore.add_argument(
         "--partial", action="store_true", help=tr("恢复部分（编辑器筛选日志行）")
     )
@@ -456,7 +463,10 @@ def _cmd_rename(args) -> int:
     cfg = config_mod.load_config()
     _apply_rename_overrides(cfg, args)
     if args.absolute and cfg.path_type != config_mod.PATH_TYPE_FULL:
-        print(tr("错误: {error}", error=tr("--absolute 仅适用于 full 路径类型")), file=sys.stderr)
+        print(
+            tr("错误: {error}", error=tr("--absolute 仅适用于 full 路径类型")),
+            file=sys.stderr,
+        )
         return 2
     pipeline = RenamePipeline(
         cfg,
@@ -509,6 +519,7 @@ def _cmd_restore(args) -> int:
         snapshot = log.restore_snapshot(all_history=args.all and not args.partial)
     except (OSError, ValueError) as e:
         print(tr("错误: {error}", error=e), file=sys.stderr)
+        print(tr("恢复已中止，文件移动数: 0"), file=sys.stderr)
         return 1
     if not snapshot.entries:
         print(tr("没有可恢复的记录"))
@@ -594,26 +605,13 @@ def _restore_and_report(log: RenameLogger, **options) -> int:
         result = restore(log, **options)
     except (PipelineError, OSError, ValueError) as e:
         print(tr("错误: {error}", error=e), file=sys.stderr)
+        print(tr("恢复已中止，文件移动数: 0"), file=sys.stderr)
         return 1
-    print(
-        tr(
-            "恢复完成: 成功 {success} / 失败 {failed} / 无变化 {skipped} / 总计 {total}",
-            success=len(result.success),
-            failed=len(result.failed),
-            skipped=len(result.skipped),
-            total=result.total,
-        )
-    )
-    for old, new, err in result.failed:
-        print(
-            tr("失败: {old} -> {new}: {error}", old=old, new=new, error=err),
-            file=sys.stderr,
-        )
-    for error in result.log_errors:
-        print(tr("日志写入失败，文件已移动: {error}", error=error), file=sys.stderr)
-    for warning in result.identity_warnings:
-        print(tr("提示: {warning}", warning=warning), file=sys.stderr)
-    return 0 if not result.failed and not result.log_errors else 1
+    summary, details = restore_report(result)
+    print(summary)
+    for detail in details:
+        print(detail, file=sys.stderr)
+    return 0 if not (result.failed or result.log_errors or result.state_errors) else 1
 
 
 def _cmd_history(args) -> int:

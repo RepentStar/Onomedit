@@ -101,6 +101,8 @@ def launch_and_wait(
     exe, via_shell = _resolve_command(args)
     # 临时文件路径作为编辑器命令的最后一个参数（编辑器打开它）
     cmd_args = [exe, *args[1:], os.fspath(temp_path)]
+    start = time.monotonic()
+    deadline = start + timeout
     try:
         if via_shell:
             proc = subprocess.Popen(subprocess.list2cmdline(cmd_args), shell=True)
@@ -115,44 +117,47 @@ def launch_and_wait(
     threading.Thread(target=_focus_editor_window, args=(proc.pid,), daemon=True).start()
 
     status = on_status or (lambda msg: None)
-    start = time.monotonic()
+    message = tr("等待编辑器超时（{timeout}s），已中止", timeout=f"{timeout:g}")
 
     if multi_tab:
         # 多标签型：不依赖进程退出，直接轮询等保存
         status(tr("编辑器已启动（多标签模式），等待文件保存…"))
-        _poll_save(temp_path, sig, timeout, status)
+        _poll_save(temp_path, sig, deadline, status)
         return
 
     while True:
-        if proc.poll() is not None:
+        _check_deadline(deadline, status, message)
+        completed = proc.poll() is not None
+        _check_deadline(deadline, status, message)
+        if completed:
             elapsed = time.monotonic() - start
-            if elapsed < QUICK_EXIT_SECONDS and not tempfile_mgr.changed(
-                sig, tempfile_mgr.signature(temp_path)
-            ):
+            _check_deadline(deadline, status, message)
+            changed = tempfile_mgr.changed(sig, tempfile_mgr.signature(temp_path))
+            _check_deadline(deadline, status, message)
+            if elapsed < QUICK_EXIT_SECONDS and not changed:
                 # 快速退出且文件未修改 → 启动器型：轮询等待用户保存
                 status(tr("检测到启动器型编辑器，等待文件保存（超时后中止）…"))
-                _poll_save(temp_path, sig, timeout, status)
+                _poll_save(temp_path, sig, deadline, status)
             return  # 文件已保存或进程存活较久后退出 → 正常继续
-        if time.monotonic() - start > timeout:
-            message = tr(
-                "等待编辑器超时（{timeout}s），已中止",
-                timeout=f"{timeout:.0f}",
-            )
-            status(message)
-            raise EditorTimeoutError(message)
-        time.sleep(PROCESS_POLL_INTERVAL)
+        time.sleep(min(PROCESS_POLL_INTERVAL, max(0, deadline - time.monotonic())))
 
 
-def _poll_save(temp_path, sig, timeout: float, status) -> None:
+def _check_deadline(deadline: float, status, message: str) -> None:
+    if time.monotonic() >= deadline:
+        status(message)
+        raise EditorTimeoutError(message)
+
+
+def _poll_save(temp_path, sig, deadline: float, status) -> None:
     """轮询等待临时文件被修改（用户保存）；超时后中止。"""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if tempfile_mgr.changed(sig, tempfile_mgr.signature(temp_path)):
-            return
-        time.sleep(POLL_INTERVAL)
     message = tr("等待保存超时，已中止")
-    status(message)
-    raise EditorTimeoutError(message)
+    while True:
+        _check_deadline(deadline, status, message)
+        changed = tempfile_mgr.changed(sig, tempfile_mgr.signature(temp_path))
+        _check_deadline(deadline, status, message)
+        if changed:
+            return
+        time.sleep(min(POLL_INTERVAL, max(0, deadline - time.monotonic())))
 
 
 def _focus_editor_window(pid: int) -> None:

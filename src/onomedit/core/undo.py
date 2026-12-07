@@ -73,8 +73,11 @@ class UndoState:
                             "old": entry.old,
                             "new": entry.new,
                             "identity": (
-                                list(entry.identity) if entry.identity is not None else None
+                                list(entry.identity)
+                                if entry.identity is not None
+                                else None
                             ),
+                            "legacy_identity": entry.identity is None,
                         }
                         for entry in session.entries
                     ],
@@ -111,9 +114,10 @@ class RestoreSnapshot:
 
 def read_optional(path: Path) -> bytes | None:
     try:
-        return path.read_bytes()
+        path.lstat()
     except FileNotFoundError:
         return None
+    return path.read_bytes()
 
 
 def partial_indexes(pairs: list[tuple[str, str]], lines: list[str]) -> list[int]:
@@ -141,22 +145,17 @@ def _entry(value) -> UndoEntry:
     entry_id = _integer(value.get("id"), tr("撤销状态条目编号无效"))
     old = value.get("old")
     new = value.get("new")
-    identity = value.get("identity")
+    if "identity" not in value:
+        raise ValueError(tr("撤销状态条目格式无效"))
+    identity = value["identity"]
+    legacy = value.get("legacy_identity", identity is None)
     if (
         entry_id < 0
         or not isinstance(old, str)
         or not isinstance(new, str)
-        or not (
-            identity is None
-            or (
-                isinstance(identity, list)
-                and len(identity) == 4
-                and all(
-                    not isinstance(part, bool) and isinstance(part, int)
-                    for part in identity
-                )
-            )
-        )
+        or not isinstance(legacy, bool)
+        or legacy != (identity is None)
+        or not (identity is None or valid_identity(identity))
     ):
         raise ValueError(tr("撤销状态条目格式无效"))
     return UndoEntry(
@@ -167,14 +166,29 @@ def _entry(value) -> UndoEntry:
     )
 
 
+def valid_identity(value) -> bool:
+    return (
+        isinstance(value, list)
+        and len(value) == 4
+        and all(type(part) is int and part >= 0 for part in value)
+        and value[2]
+        in (0o010000, 0o020000, 0o040000, 0o060000, 0o100000, 0o120000, 0o140000)
+        and value[3] <= 0xFFFFFFFF
+    )
+
+
 def parse_state(data: bytes | None) -> UndoState:
-    if not data:
+    if data is None:
         return UndoState()
     try:
         value = json.loads(data)
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError(tr("撤销状态文件格式损坏: {error}", error=exc)) from exc
-    if not isinstance(value, dict) or value.get("version") != UNDO_VERSION:
+    if (
+        not isinstance(value, dict)
+        or type(value.get("version")) is not int
+        or value["version"] != UNDO_VERSION
+    ):
         raise ValueError(tr("撤销状态版本无效"))
     next_id = _integer(value.get("next_session_id"), tr("撤销状态会话编号无效"))
     raw_sessions = value.get("sessions")
@@ -225,12 +239,10 @@ class UndoStore:
 
     def save(self, state: UndoState) -> None:
         self.log_dir.mkdir(parents=True, exist_ok=True)
-        data = (json.dumps(state.to_dict(), ensure_ascii=False, indent=2) + "\n").encode(
-            "utf-8"
-        )
-        fd, temporary = tempfile.mkstemp(
-            prefix=".onomedit-undo-", dir=self.log_dir
-        )
+        data = (
+            json.dumps(state.to_dict(), ensure_ascii=False, indent=2) + "\n"
+        ).encode("utf-8")
+        fd, temporary = tempfile.mkstemp(prefix=".onomedit-undo-", dir=self.log_dir)
         try:
             with os.fdopen(fd, "wb") as target:
                 target.write(data)

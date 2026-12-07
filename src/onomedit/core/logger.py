@@ -20,6 +20,7 @@ from onomedit.core.undo import (
     UndoStore,
     parse_state,
     read_optional,
+    valid_identity,
 )
 from onomedit.i18n import tr
 
@@ -63,7 +64,7 @@ class RenameLogger:
                     read_optional(self.history_path) if not undo_bytes else None
                 )
                 if last_pairs or history_bytes:
-                    identity_bytes = read_optional(self.identity_path)
+                    identity_bytes = self._read_identity_bytes()
                     if last_pairs:
                         session = self._archive_last(
                             state, last_pairs, history_bytes, identity_bytes
@@ -72,7 +73,9 @@ class RenameLogger:
                         entries = self._entries(
                             self._parse_pairs(history_bytes), identity_bytes
                         )
-                        session = self._append_session(state, entries) if entries else None
+                        session = (
+                            self._append_session(state, entries) if entries else None
+                        )
                     if session is not None:
                         state.cursor = session.id
                         self.undo.save(state)
@@ -84,12 +87,17 @@ class RenameLogger:
 
     def record(self, old: str, new: str) -> None:
         """记录一次成功重命名（追加历史 + 最近一次）。"""
-        line = f"{old}{SEPARATOR}{new}\n"
         errors = []
+        try:
+            self._migrate_legacy_identities()
+        except (OSError, ValueError) as exc:
+            errors.append(exc)
+        identity_ready = not errors
+        line = f"{old}{SEPARATOR}{new}\n"
         for append in (
             lambda: self._append_history(line),
             lambda: self._append(self.last_path, line),
-            lambda: self._append_identity(old, new),
+            *((lambda: self._append_identity(old, new),) if identity_ready else ()),
         ):
             try:
                 append()
@@ -102,23 +110,62 @@ class RenameLogger:
         try:
             st = os.lstat(new)
         except FileNotFoundError:
-            return
-        identity = [
-            st.st_dev,
-            st.st_ino,
-            stat.S_IFMT(st.st_mode),
-            getattr(st, "st_reparse_tag", 0),
-        ]
+            identity = None  # 路径导入 API 的旧日志兼容入口。
+        else:
+            identity = [
+                st.st_dev,
+                st.st_ino,
+                stat.S_IFMT(st.st_mode),
+                getattr(st, "st_reparse_tag", 0),
+            ]
         record = json.dumps(
-            {"version": 1, "old": old, "new": new, "identity": identity},
+            {
+                "version": 1,
+                "old": old,
+                "new": new,
+                "identity": identity,
+                "legacy": identity is None,
+            },
             ensure_ascii=False,
         )
         self._append(self.identity_path, record + "\n")
 
+    def _read_identity_bytes(self) -> bytes | None:
+        try:
+            return read_optional(self.identity_path)
+        except OSError as exc:
+            raise ValueError(tr("身份校验失败: {error}", error=exc)) from exc
+
+    def _migrate_legacy_identities(self) -> None:
+        if self._read_identity_bytes() is not None:
+            return
+        pairs = self._parse_pairs(read_optional(self.history_path))
+        last_pairs = self._parse_pairs(read_optional(self.last_path))
+        if last_pairs and pairs[-len(last_pairs) :] != last_pairs:
+            pairs.extend(last_pairs)
+        if pairs:
+            self._append(
+                self.identity_path,
+                "".join(
+                    json.dumps(
+                        {
+                            "version": 1,
+                            "old": old,
+                            "new": new,
+                            "identity": None,
+                            "legacy": True,
+                        },
+                        ensure_ascii=False,
+                    )
+                    + "\n"
+                    for old, new in pairs
+                ),
+            )
+
     def read_identities(
         self, pairs: list[tuple[str, str]]
     ) -> list[tuple[int, int, int, int] | None]:
-        return self._identities_from_bytes(pairs, read_optional(self.identity_path))
+        return self._identities_from_bytes(pairs, self._read_identity_bytes())
 
     @staticmethod
     def _identities_from_bytes(
@@ -131,16 +178,27 @@ class RenameLogger:
             records = []
             for line in io.StringIO(contents, newline=None):
                 value = json.loads(line)
-                if value.get("version") == 1:
-                    identity = tuple(value["identity"])
-                    if len(identity) != 4 or not all(
-                        isinstance(part, int) and not isinstance(part, bool)
-                        for part in identity
-                    ):
-                        raise ValueError("invalid identity")
-                    records.append((value.get("old"), value.get("new"), identity))
-        except (UnicodeDecodeError, ValueError, TypeError, KeyError):
-            return [None] * len(pairs)
+                if (
+                    not isinstance(value, dict)
+                    or type(value.get("version")) is not int
+                    or value["version"] != 1
+                ):
+                    raise ValueError(tr("身份数据版本无效"))
+                old, new, identity = value["old"], value["new"], value["identity"]
+                legacy = value.get("legacy", False)
+                if (
+                    not isinstance(old, str)
+                    or not isinstance(new, str)
+                    or not isinstance(legacy, bool)
+                    or (legacy and identity is not None)
+                    or (not legacy and not valid_identity(identity))
+                ):
+                    raise ValueError(tr("身份数据条目格式无效"))
+                records.append(
+                    (old, new, tuple(identity) if identity is not None else None)
+                )
+        except (UnicodeDecodeError, ValueError, TypeError, KeyError) as exc:
+            raise ValueError(tr("身份校验失败: {error}", error=exc)) from exc
         found = [None] * len(pairs)
         cursor = len(records)
         for index in range(len(pairs) - 1, -1, -1):
@@ -151,6 +209,13 @@ class RenameLogger:
                     found[index] = identity
                     cursor = position
                     break
+            else:
+                raise ValueError(
+                    tr(
+                        "身份校验失败: {error}",
+                        error=tr("身份数据缺少恢复记录: {path}", path=new),
+                    )
+                )
         return found
 
     def record_error(self, message: str) -> None:
@@ -172,7 +237,7 @@ class RenameLogger:
         legacy_history = all_history and not undo_bytes
         last_bytes = read_optional(self.last_path)
         history_bytes = read_optional(self.history_path)
-        identity_bytes = read_optional(self.identity_path)
+        identity_bytes = self._read_identity_bytes()
         groups: list[RestoreGroup] = []
 
         if legacy_history:
@@ -182,7 +247,9 @@ class RenameLogger:
         elif all_history:
             for session in state.sessions:
                 if session.entries:
-                    groups.append(RestoreGroup(session.id, None, tuple(session.entries)))
+                    groups.append(
+                        RestoreGroup(session.id, None, tuple(session.entries))
+                    )
             if state.cursor == "Last":
                 entries = self._entries(self._parse_pairs(last_bytes), identity_bytes)
                 if entries:
@@ -194,7 +261,9 @@ class RenameLogger:
             else:
                 for session in reversed(state.sessions):
                     if session.entries:
-                        groups.append(RestoreGroup(session.id, None, tuple(session.entries)))
+                        groups.append(
+                            RestoreGroup(session.id, None, tuple(session.entries))
+                        )
                         break
         elif state.cursor == "Done":
             pass
@@ -216,7 +285,7 @@ class RenameLogger:
         if (
             read_optional(self.last_path) != snapshot.last_bytes
             or read_optional(self.history_path) != snapshot.history_bytes
-            or read_optional(self.identity_path) != snapshot.identity_bytes
+            or self._read_identity_bytes() != snapshot.identity_bytes
             or self.undo.read_bytes() != snapshot.undo_bytes
         ):
             raise ValueError(tr("恢复日志已变化，请重新检查并确认"))
