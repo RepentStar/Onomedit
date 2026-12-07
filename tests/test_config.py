@@ -167,14 +167,24 @@ def test_set_value_accepts_semantic_boundaries(isolated_config):
     assert cfg.editor_timeout == 0.25
 
 
+@pytest.mark.parametrize(
+    ("key", "raw", "message"),
+    [
+        ("subdirs_depth", "-1", "subdirs_depth"),
+        ("subdirs_depth", "1.5", "展开层级必须是整数"),
+        ("editor_timeout", "abc", "等待超时必须是数字"),
+        ("editor_timeout", "nan", "editor_timeout"),
+        ("editor_timeout", "inf", "editor_timeout"),
+    ],
+)
 def test_gui_settings_rejects_invalid_value_without_saving_or_closing(
-    isolated_config, monkeypatch
+    isolated_config, monkeypatch, key, raw, message
 ):
     from onomedit.gui import settings as settings_mod
 
     class Value:
         def get(self):
-            return "-1"
+            return raw
 
     cfg = config_mod.default_config()
     config_mod.save_config(cfg)
@@ -182,7 +192,7 @@ def test_gui_settings_rejects_invalid_value_without_saving_or_closing(
     original = path.read_bytes()
     window = object.__new__(settings_mod.SettingsWindow)
     window.cfg = cfg
-    window._vars = {"subdirs_depth": Value()}
+    window._vars = {key: Value()}
     errors = []
     closed = []
     monkeypatch.setattr(
@@ -197,7 +207,7 @@ def test_gui_settings_rejects_invalid_value_without_saving_or_closing(
 
     window._save()
 
-    assert errors
+    assert settings_mod.tr(message) in errors[0][0][1]
     assert not closed
     assert cfg.subdirs_depth == 0
     assert path.read_bytes() == original

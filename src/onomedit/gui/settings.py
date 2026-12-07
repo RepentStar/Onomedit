@@ -13,6 +13,12 @@ from onomedit.core.pathitem import PATH_TYPES
 from onomedit.i18n import LANGUAGE_NAMES, SUPPORTED_LANGUAGES, set_language, tr
 
 
+_NUMERIC_FIELDS = {
+    "editor_timeout": (float, "等待超时必须是数字"),
+    "subdirs_depth": (int, "展开层级必须是整数"),
+}
+
+
 class SettingsWindow(tk.Toplevel):
     """配置编辑对话框（保存后写回配置文件）。"""
 
@@ -229,16 +235,14 @@ class SettingsWindow(tk.Toplevel):
             raw = var.get()
             if dotted == "language":
                 raw = str(raw).rsplit("(", 1)[-1].rstrip(")")
-            if isinstance(getattr(obj, parts[-1]), bool):
-                setattr(obj, parts[-1], bool(raw))
-            elif isinstance(getattr(obj, parts[-1]), (int, float)):
+            elif dotted in _NUMERIC_FIELDS:
+                parse, message = _NUMERIC_FIELDS[dotted]
                 try:
-                    value = type(getattr(obj, parts[-1]))(raw)
+                    raw = parse(raw)
                 except ValueError:
-                    continue
-                setattr(obj, parts[-1], value)
-            else:
-                setattr(obj, parts[-1], str(raw))
+                    messagebox.showerror(tr("配置无效"), tr(message), parent=self)
+                    return
+            setattr(obj, parts[-1], raw)
         try:
             config_mod.validate_config(cfg)
         except ValueError as e:

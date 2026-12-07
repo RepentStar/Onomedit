@@ -60,6 +60,12 @@ def main() -> int:
     shown = list(win.listbox.get(0, "end"))
     assert shown == [tmp], f"未勾选展开应只显示目录本身: {shown}"
 
+    win.depth_var.set("abc")
+    win._start(no_editor=True)
+    assert "层级" in win._status.cget("text") and not win._busy
+    assert win.listbox.get(0, "end") == (tmp,)
+    win.depth_var.set(1)
+
     # 3) 确认窗口：默认配置（差异/距离关闭）→ 只有 2 列
     lw = ListWindow(
         root, [("C:/x/a.txt", "C:/x/b.txt"), ("C:/x/c.txt", "C:/x/c.txt")], base="C:/x"

@@ -34,6 +34,7 @@ class MainWindow:
         set_language(self.cfg.language)
         self.paths: list[str] = []
         self._busy = False
+        self._listed_depth: int | None = None
         self._build()
         self._setup_dnd()
 
@@ -95,7 +96,7 @@ class MainWindow:
             command=self._refresh,
         ).pack(side="left", padx=6)
         ttk.Label(opts, text=tr("层级:")).pack(side="left")
-        self.depth_var = tk.IntVar(value=self.cfg.subdirs_depth)
+        self.depth_var = tk.StringVar(value=str(self.cfg.subdirs_depth))
         self.depth_spin = ttk.Spinbox(
             opts,
             from_=0,
@@ -169,26 +170,34 @@ class MainWindow:
                 self.paths.append(p)
                 existing.add(p)
                 added += 1
-        self._refresh()
-        self._status.configure(
-            text=tr(
-                "已添加 {added} 项，共 {total} 项", added=added, total=len(self.paths)
+        if self._refresh() is not None:
+            self._status.configure(
+                text=tr(
+                    "已添加 {added} 项，共 {total} 项", added=added, total=len(self.paths)
+                )
             )
-        )
 
     def _clear(self) -> None:
         self.paths = []
-        self._refresh()
+        self.listbox.delete(0, "end")
         self._status.configure(text=tr("已清空"))
 
-    def _refresh(self) -> None:
+    def _refresh(self, *, force: bool = True) -> int | None:
         """按「展开子文件夹」勾选与层级刷新列表显示，并应用配置的排序。
 
-        勾选时把目录项展开到指定层级（文件/目录都显示），否则原样显示；
-        列表显示即最终写入顺序，故展开后统一按 sort_by 排序。
+        返回当前使用的层级。输入无效时保留列表并提示修正。
         """
+        try:
+            depth = int(self.depth_var.get())
+            config_mod.validate_config_value("subdirs_depth", depth)
+        except ValueError:
+            self._listed_depth = None
+            self._status.configure(text=tr("展开层级必须是大于等于 0 的整数"))
+            return None
+        if not force and depth == self._listed_depth:
+            return depth
+
         self.listbox.delete(0, "end")
-        depth = self.depth_var.get()
         expand = self.subdirs_var.get()
         shown: list[str] = []
         for p in self.paths:
@@ -203,9 +212,15 @@ class MainWindow:
         )
         for it in items:
             self.listbox.insert("end", it.full)
+        self._listed_depth = depth
+        return depth
 
     def _start(self, *, no_editor: bool = False, dry_run: bool = False) -> None:
         if self._busy:
+            return
+        depth = self._refresh(force=False)
+        if depth is None:
+            self.depth_spin.focus_set()
             return
         paths = list(self.listbox.get(0, "end"))
         if not paths:
@@ -214,7 +229,12 @@ class MainWindow:
         cfg = config_mod.load_config()
         cfg.path_type = self.path_type_var.get()
         cfg.expand_subdirs = False
-        cfg.subdirs_depth = self.depth_var.get()
+        cfg.subdirs_depth = depth
+        try:
+            config_mod.validate_config(cfg)
+        except ValueError as e:
+            self._finish_with_error(e)
+            return
         if no_editor:
             cfg.open_editor = False
 
