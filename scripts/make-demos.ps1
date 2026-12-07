@@ -11,7 +11,10 @@ $ErrorActionPreference = "Stop"
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $tapeDir = Join-Path $repoRoot "demos"
-$exe = (Resolve-Path -LiteralPath $Executable).Path
+$exe = $Executable
+if (Test-Path -LiteralPath $Executable) {
+    $exe = (Resolve-Path -LiteralPath $Executable).Path
+}
 
 if (-not (Get-Command vhs -ErrorAction SilentlyContinue)) {
     throw "未找到 vhs，请先安装后重试"
@@ -91,6 +94,7 @@ foreach ($name in $names) {
     $work = Join-Path $sandbox "work"
     New-Item -ItemType Directory -Path $work -Force | Out-Null
     $previousAppData = $env:APPDATA
+    $previousPath = $env:PATH
 
     Write-Host "== 录制 $name =="
     try {
@@ -111,6 +115,7 @@ foreach ($name in $names) {
     }
     finally {
         $env:APPDATA = $previousAppData
+        $env:PATH = $previousPath
         Remove-Item Env:ONOMEDIT_DEMO_DIR -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath $sandbox -Recurse -Force -ErrorAction SilentlyContinue
     }
