@@ -8,6 +8,7 @@ import os
 import posixpath
 import re
 import stat
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
@@ -28,7 +29,7 @@ _WINDOWS_DEVICES = (
 
 def row_error(line: int, source: str, target: str, error: Exception | str) -> str:
     def display(path: str) -> str:
-        if any(ch in _LINE_BREAKS or ch == "\0" for ch in path):
+        if not path.isprintable():
             return repr(path)
         return f'"{path}"'
 
@@ -132,6 +133,22 @@ def entry_identity(path: str) -> Identity | None:
         return _identity(os.lstat(path))
     except FileNotFoundError:
         return None
+
+
+def matching_entry_names(old: str, new: str) -> tuple[bool, bool]:
+    """Distinguish a no-op, spelling change and hard link in the same parent."""
+    old_name = os.path.basename(old)
+    new_name = os.path.basename(new)
+    if old_name == new_name:
+        return True, False
+    folded = unicodedata.normalize("NFC", old_name).casefold()
+    if folded != unicodedata.normalize("NFC", new_name).casefold():
+        return False, False
+    with os.scandir(os.path.dirname(old) or os.curdir) as entries:
+        names = {entry.name for entry in entries}
+    if new_name in names:
+        return old_name not in names, False
+    return False, True
 
 
 def source_path(path: str, cwd: str) -> str:

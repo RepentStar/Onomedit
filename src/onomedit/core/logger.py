@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import stat
@@ -128,7 +129,7 @@ class RenameLogger:
         try:
             contents = data.decode("utf-8")
             records = []
-            for line in contents.splitlines():
+            for line in io.StringIO(contents, newline=None):
                 value = json.loads(line)
                 if value.get("version") == 1:
                     identity = tuple(value["identity"])
@@ -300,10 +301,10 @@ class RenameLogger:
         if not data:
             return []
         try:
-            lines = data.decode("utf-8").splitlines()
+            lines = io.StringIO(data.decode("utf-8"), newline=None)
         except UnicodeDecodeError as exc:
             raise ValueError(tr("恢复日志必须使用 UTF-8 编码")) from exc
-        return [parse_line(line) for line in lines if line]
+        return [parse_line(line) for line in lines if line != "\n"]
 
     def _append(self, path: Path, text: str) -> None:
         with open(path, "a", encoding="utf-8") as f:

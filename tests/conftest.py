@@ -27,10 +27,12 @@ def fake_editor() -> str:
 def isolated_config(tmp_path, monkeypatch):
     """把配置/日志目录隔离到临时目录，避免污染用户真实配置。
 
-    注意：只 setenv，不得再 delenv（否则隔离路径被删除，测试会读写真实配置）。
+    macOS 使用用户目录下的 Application Support。
     """
     if os.name == "nt":
         monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    elif sys.platform == "darwin":
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
     else:
         monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     return tmp_path

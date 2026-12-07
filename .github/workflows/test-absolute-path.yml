@@ -1,6 +1,13 @@
 name: Test absolute path renames
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/onomedit/**'
+      - 'tests/**'
+      - 'pyproject.toml'
+      - '.github/workflows/test-absolute-path.yml'
   pull_request:
     paths:
       - 'src/onomedit/**'

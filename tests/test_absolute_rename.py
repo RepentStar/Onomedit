@@ -115,6 +115,22 @@ def test_absolute_cli_preview_execute_and_restore(
     assert not target.exists()
 
 
+def test_restore_reinstates_original_filename_case(tmp_path, cfg, edit):
+    source = write(tmp_path / "name.txt", "original")
+    target = source.with_name("Name.txt")
+    edit(target)
+    config.save_config(cfg)
+
+    assert cli.main(["rename", "--absolute", str(source)]) == 0
+    assert target.name in os.listdir(tmp_path)
+    assert cli.main(["restore", "--yes"]) == 0
+
+    assert source.name in os.listdir(tmp_path)
+    assert target.name not in os.listdir(tmp_path)
+    assert source.read_text(encoding="utf-8") == "original"
+    assert not RenameLogger(config.log_dir()).restore_snapshot().entries
+
+
 @pytest.mark.parametrize("mode", ["name", "stem", "ext"])
 def test_cli_rejects_non_full_before_input(monkeypatch, cfg, capsys, mode):
     config.save_config(cfg)
@@ -783,7 +799,7 @@ def test_staged_source_alias_swap_reports_physical_recovery_path(
     assert result.success == [(str(source), str(original))]
     (recovery,) = real.glob(".__onomedit_tmp_*")
     assert recovery.read_text(encoding="utf-8") == "B"
-    assert str(recovery) in result.failed[0][2]
+    assert str(recovery.resolve()) in result.failed[0][2]
     assert original.read_text(encoding="utf-8") == "A"
     assert not dest.exists()
 
@@ -801,6 +817,7 @@ def test_active_last_log_alias_does_not_get_truncated(tmp_path, cfg, edit):
 
 @pytest.mark.parametrize("kind", ["undo", "lock", "temporary"])
 def test_active_undo_files_are_protected(tmp_path, cfg, edit, kind):
+    cfg.exclude.hidden = False
     log = seed_log()
     log.begin_session()
     path = {

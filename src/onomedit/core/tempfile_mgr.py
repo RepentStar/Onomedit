@@ -45,14 +45,11 @@ def read_lines(
     """读回临时文件并校验行数；不一致抛 LineCountError。"""
     with open(path, "r", encoding="utf-8-sig", newline="" if absolute else None) as f:
         data = f.read()
-    if absolute:
-        # Only LF and CRLF delimit records. Preserve other line separators for validation.
-        records = data.split("\n")
-        lines = [line.removesuffix("\r") for line in records[:-1]]
-        if records[-1]:
-            lines.append(records[-1])
-    else:
-        lines = data.splitlines()
+    # Keep Unicode line separators inside each field for path validation.
+    records = data.split("\n")
+    lines = [line.removesuffix("\r") for line in records[:-1]]
+    if records[-1]:
+        lines.append(records[-1])
     if len(lines) != expected_count:
         raise LineCountError(
             tr(
@@ -64,12 +61,10 @@ def read_lines(
     return lines
 
 
-def read_filtered_lines(
-    path: str | os.PathLike, maximum_count: int
-) -> list[str]:
+def read_filtered_lines(path: str | os.PathLike, maximum_count: int) -> list[str]:
     """Read a filtered editor file, allowing any number of records up to its source count."""
     with open(path, "r", encoding="utf-8-sig") as f:
-        lines = f.read().splitlines()
+        lines = [line.removesuffix("\n") for line in f]
     if len(lines) > maximum_count:
         raise LineCountError(
             tr(

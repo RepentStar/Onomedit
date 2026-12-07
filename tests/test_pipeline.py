@@ -1,5 +1,6 @@
 """重命名主流程：编辑器拉起/不拉起、规则与环境变量、行数校验、恢复、冲突处理。"""
 
+import errno
 import os
 from pathlib import Path
 
@@ -7,7 +8,7 @@ import pytest
 from conftest import fake_editor_cmd
 
 from onomedit.core import config as config_mod
-from onomedit.core import tempfile_mgr
+from onomedit.core import pathitem, tempfile_mgr
 from onomedit.core.logger import RenameLogger
 from onomedit.core.pathitem import PathItem
 from onomedit.core.pipeline import (
@@ -892,6 +893,133 @@ def test_restore_cycle_and_duplicate_noop_consume_stable_entry_ids(tmp_path):
     result = restore(log)
     assert result.skipped == [str(a), str(a)]
     assert log.undo.load().cursor == "Done"
+
+
+def test_restore_treats_legacy_dot_path_as_the_same_entry(tmp_path):
+    log = RenameLogger(tmp_path / "logs")
+    source, target = tmp_path / "source.txt", tmp_path / "target.txt"
+    unchanged = tmp_path / "unchanged.txt"
+    target.write_text("A", encoding="utf-8")
+    unchanged.write_text("B", encoding="utf-8")
+    log.begin_session()
+    log.last_path.write_text(
+        f"{os.path.join(tmp_path, '.', source.name)}{SEPARATOR}{target}\n"
+        f"{unchanged}{SEPARATOR}{os.path.join(tmp_path, '.', unchanged.name)}\n",
+        encoding="utf-8",
+    )
+
+    result = restore(log)
+
+    assert not result.failed
+    assert len(result.success) == 1
+    assert result.skipped == [os.path.join(tmp_path, ".", unchanged.name)]
+    assert source.read_text(encoding="utf-8") == "A"
+    assert unchanged.read_text(encoding="utf-8") == "B"
+    assert not log.restore_snapshot().entries
+
+
+def test_case_only_restore_can_retry_after_placement_failure(tmp_path, monkeypatch):
+    log = RenameLogger(tmp_path / "logs")
+    original, current = tmp_path / "name.txt", tmp_path / "Name.txt"
+    current.write_text("data", encoding="utf-8")
+    if not original.exists():
+        pytest.skip("A case-insensitive filesystem is required to exercise staging")
+    log.begin_session()
+    log.record(str(original), str(current))
+    rename = pathitem.rename_no_replace
+
+    def fail_placement(old, new):
+        if new == str(original):
+            raise PermissionError(errno.EACCES, "injected placement failure")
+        rename(old, new)
+
+    with monkeypatch.context() as overrides:
+        overrides.setattr(pathitem, "rename_no_replace", fail_placement)
+        result = restore(log)
+
+    assert len(result.failed) == 1
+    assert not result.success
+    assert current.name in os.listdir(tmp_path)
+    assert not list(tmp_path.glob(".__onomedit_tmp_*"))
+    assert log.restore_snapshot().pairs == [(str(original), str(current))]
+    assert restore(log).success == [(str(current), str(original))]
+    assert original.name in os.listdir(tmp_path)
+    assert original.read_text(encoding="utf-8") == "data"
+
+
+def test_ordinary_rules_reject_unserializable_target_before_moving(
+    tmp_path, isolated_config
+):
+    first, second = _make_files(tmp_path, ["first.txt", "second.txt"])
+    cfg = _cfg(
+        tmp_path,
+        open_editor=False,
+        auto_rules=[
+            Rule(find="first", replace="first-renamed"),
+            Rule(find="second", replace="bad\u2028name"),
+        ],
+    )
+    log = RenameLogger(config_mod.log_dir())
+    log.begin_session()
+    log.record("old", "older")
+
+    with pytest.raises(PipelineError, match="第 2 行.*行分隔符"):
+        RenamePipeline(cfg).run_editor_mode([first, second])
+
+    assert sorted(path.name for path in tmp_path.glob("*.txt")) == [
+        "first.txt",
+        "second.txt",
+    ]
+    assert log.read_last() == [("old", "older")]
+    assert not list(Path(cfg.temp_dir).iterdir())
+
+
+def test_ordinary_rename_rejects_non_utf8_source_before_opening_editor(
+    tmp_path, isolated_config, monkeypatch, capsys
+):
+    from onomedit.cli import main
+
+    source = tmp_path / "bad\udcff.txt"
+    try:
+        source.write_text("original", encoding="utf-8")
+    except OSError as exc:
+        if exc.errno in (errno.EILSEQ, errno.EINVAL):
+            pytest.skip("The filesystem rejects this filename")
+        raise
+    cfg = _cfg(tmp_path, editor="fake")
+    config_mod.save_config(cfg)
+    monkeypatch.setattr(
+        "onomedit.core.editor.launch_and_wait",
+        lambda *_args, **_kwargs: pytest.fail("must reject the source before editing"),
+    )
+
+    assert main(["rename", str(source)]) == 1
+
+    assert "UTF-8" in capsys.readouterr().err
+    assert source.read_text(encoding="utf-8") == "original"
+    assert not config_mod.log_dir().exists()
+    assert not list(Path(cfg.temp_dir).iterdir())
+
+
+def test_restore_legacy_unicode_line_separator_in_filename(tmp_path):
+    log = RenameLogger(tmp_path / "logs")
+    old = tmp_path / "original.txt"
+    new = tmp_path / "legacy\u2028name.txt"
+    new.write_text("data", encoding="utf-8")
+    log.begin_session()
+    log.record(str(old), str(new))
+
+    snapshot = log.restore_snapshot()
+    assert snapshot.pairs == [(str(old), str(new))]
+    assert snapshot.entries[0].identity is not None
+    edit_file = tmp_path / "restore.txt"
+    edit_file.write_bytes(f"{old}{SEPARATOR}{new}\r\n".encode())
+    lines = tempfile_mgr.read_filtered_lines(edit_file, 1)
+    assert restore(log, partial_lines=lines, snapshot=snapshot).success == [
+        (str(new), str(old))
+    ]
+    assert old.read_text(encoding="utf-8") == "data"
+    assert not log.restore_snapshot().entries
 
 
 def test_restore_rejects_changed_snapshot_before_moving(tmp_path):

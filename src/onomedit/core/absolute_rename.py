@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import errno
 import os
-import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -18,6 +17,7 @@ from onomedit.core.absolute_path import (
     SourceEntry,
     entry_identity,
     inspect_parent,
+    matching_entry_names,
     row_error,
     validate_target,
 )
@@ -51,22 +51,9 @@ def _same_entry(
     source: SourceEntry, target: str, parent: ParentState, occupant: Identity | None
 ) -> tuple[bool, bool]:
     """Distinguish equivalent spellings, case-only moves and separate hard links."""
-    if parent.key != source.parent.key:
+    if parent.key != source.parent.key or occupant != source.identity:
         return False, False
-    old_name = os.path.basename(source.path)
-    new_name = os.path.basename(target)
-    if old_name == new_name:
-        return True, False
-    if occupant != source.identity:
-        return False, False
-    folded = unicodedata.normalize("NFC", old_name).casefold()
-    if folded != unicodedata.normalize("NFC", new_name).casefold():
-        return False, False
-    with os.scandir(os.path.dirname(source.path)) as entries:
-        names = {entry.name for entry in entries}
-    if new_name in names:
-        return old_name not in names, False
-    return False, True
+    return matching_entry_names(source.path, target)
 
 
 def _require_source(source: SourceEntry, path: str) -> None:

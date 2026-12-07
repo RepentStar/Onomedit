@@ -12,10 +12,13 @@ from onomedit.core import collection, editor, envvars, pathitem, rules, tempfile
 from onomedit.core import config as config_mod
 from onomedit.core.absolute_path import (
     AbsoluteItem,
+    Identity,
     entry_identity,
+    matching_entry_names,
     row_error,
     validate_name_segment,
     validate_target,
+    validate_text,
 )
 from onomedit.core.absolute_rename import AbsoluteRenamer, build_absolute_moves
 from onomedit.core.logger import RenameLogger
@@ -217,10 +220,11 @@ class Renamer:
 
     def _check_identity(
         self, path: str, expected: tuple[int, int, int, int] | None
-    ) -> None:
+    ) -> Identity:
         current = entry_identity(path)
         if current is None or (expected is not None and current != expected):
             raise OSError(tr("恢复源目录项已变化，已跳过: {path}", path=path))
+        return current
 
     def _do(self, item: _WorkItem) -> None:
         old, new = item.old, item.new
@@ -229,28 +233,34 @@ class Renamer:
             self.result.skipped.append(old)
             return
         try:
-            if self._restore_mode or item.expected is not None:
+            same_entry = old == new
+            case_identity = None
+            if self._restore_mode:
+                identity = self._check_identity(old, item.expected)
+                if (
+                    not same_entry
+                    and entry_identity(new) == identity
+                    and os.path.samefile(
+                        os.path.dirname(old) or os.curdir,
+                        os.path.dirname(new) or os.curdir,
+                    )
+                ):
+                    same_entry, change_name = matching_entry_names(old, new)
+                    if change_name:
+                        case_identity = identity
+            elif item.expected is not None:
                 self._check_identity(old, item.expected)
-            if old == new:
+            if same_entry:
                 self._pending.pop(old, None)
                 self.result.skipped.append(old)
                 self._log_record(old, new, item.ref)
                 return
-            if os.path.exists(new) and new in self._pending:
-                occupant = self._pending[new]
-                if self._restore_mode:
-                    self._check_identity(new, occupant.expected)
-                # 链/环：new 是本批次尚未执行的源 → 先把内容移出到临时名
-                while True:
-                    tmp = self._temp_name(new)
-                    try:
-                        pathitem.rename_no_replace_ensure_parent(new, tmp)
-                        break
-                    except FileExistsError:
-                        continue
-                self._removed.add(new)
-                self._moved[tmp] = self._pending.pop(new)
-            actual = self._move_available(old, new)
+            if case_identity is not None:
+                self._move_case_only(old, new, case_identity)
+                actual = new
+            else:
+                self._stage_occupant(new)
+                actual = self._move_available(old, new)
             self._pending.pop(old, None)
             self.result.success.append((old, actual))
             self._log_record(old, actual, item.ref)
@@ -259,16 +269,50 @@ class Renamer:
             self.result.failed.append((old, new, str(e)))
             self._log_error(f"{old} -> {new}: {e}")
 
-    def _temp_name(self, target: str) -> str:
-        parent = os.path.dirname(target)
-        stem, ext = os.path.splitext(os.path.basename(target))
+    def _stage_occupant(self, new: str) -> None:
+        if new in self._pending and os.path.exists(new):
+            occupant = self._pending[new]
+            if self._restore_mode:
+                self._check_identity(new, occupant.expected)
+            # 链/环：先把尚未执行的目标占用项移出。
+            tmp = self._stage(new)
+            self._removed.add(new)
+            self._moved[tmp] = self._pending.pop(new)
+
+    def _stage(self, path: str) -> str:
+        parent = os.path.dirname(path)
         while True:
             self._tmp_seq += 1
             candidate = os.path.join(
-                parent, f".__onomedit_tmp_{os.getpid()}_{self._tmp_seq}_{stem}{ext}"
+                parent, f".__onomedit_tmp_{os.getpid()}_{self._tmp_seq}"
             )
-            if not os.path.lexists(candidate):
+            if os.path.lexists(candidate):
+                continue
+            try:
+                pathitem.rename_no_replace(path, candidate)
+            except FileExistsError:
+                continue
+            else:
                 return candidate
+
+    def _move_case_only(self, old: str, new: str, identity: Identity) -> None:
+        self._check_identity(old, identity)
+        tmp = self._stage(old)
+        try:
+            self._check_identity(tmp, identity)
+            pathitem.rename_no_replace(tmp, new)
+        except OSError as error:
+            try:
+                self._check_identity(tmp, identity)
+                pathitem.rename_no_replace(tmp, old)
+            except OSError as rollback_error:
+                reason = tr(
+                    "暂存恢复失败，恢复路径: {path}；{error}",
+                    path=tmp,
+                    error=rollback_error,
+                )
+                raise OSError(f"{error}\n{reason}") from rollback_error
+            raise
 
     @staticmethod
     def _move_available(old: str, target: str) -> str:
@@ -412,6 +456,12 @@ class RenamePipeline:
             raise PipelineError(tr("应用排除规则后没有可处理的文件"))
         if self.absolute and not self.cfg.open_editor:
             return items, [item.full for item in items], ""
+        if not self.absolute:
+            for line, item in enumerate(items, 1):
+                try:
+                    validate_text(item.full)
+                except ValueError as exc:
+                    raise PipelineError(row_error(line, item.full, "", exc)) from exc
 
         temp_path, _ = tempfile_mgr.write_items(
             items, self.cfg.path_type, temp_dir=self.temp_dir
@@ -480,6 +530,11 @@ class RenamePipeline:
                 if not self.absolute:
                     raise
                 raise PipelineError(row_error(line, item.full, full, exc)) from exc
+            if not self.absolute:
+                try:
+                    validate_text(full)
+                except ValueError as exc:
+                    raise PipelineError(row_error(line, item.full, full, exc)) from exc
             pairs.append((item.full, full))
         return pairs
 
