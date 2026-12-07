@@ -133,6 +133,9 @@ def test_set_value_rejects_invalid_semantics_without_mutating(isolated_config, k
         ("sort_by", "invalid"),
         ("subdirs_depth", "-1"),
         ("editor_timeout", "0"),
+        ("editor_timeout", "nan"),
+        ("editor_timeout", "inf"),
+        ("editor_timeout", "-inf"),
     ],
 )
 def test_config_set_invalid_semantics_preserves_file_bytes(
@@ -146,7 +149,7 @@ def test_config_set_invalid_semantics_preserves_file_bytes(
     path = config_mod.config_path()
     original = path.read_bytes()
 
-    assert main(["config", "set", key, raw]) == 1
+    assert main(["config", "set", key, "--", raw]) == 1
 
     assert capsys.readouterr().err
     assert path.read_bytes() == original

@@ -304,6 +304,31 @@ def test_rename_depth_invalid_rejected():
         build_parser().parse_args(["rename", "folder", "--depth", "abc"])
 
 
+@pytest.mark.parametrize(
+    ("option", "value", "field"),
+    [
+        ("--depth", "-1", "subdirs_depth"),
+        ("--timeout", "0", "editor_timeout"),
+        ("--timeout", "-0.5", "editor_timeout"),
+        ("--timeout", "nan", "editor_timeout"),
+        ("--timeout", "inf", "editor_timeout"),
+        ("--timeout", "-inf", "editor_timeout"),
+    ],
+)
+def test_rename_rejects_invalid_numeric_options(
+    isolated_config, capsys, option, value, field
+):
+    from onomedit.cli import main
+
+    target = isolated_config / "folder"
+    target.mkdir()
+    args = ["rename", str(target), f"{option}={value}", "--no-editor", "--dry-run"]
+    assert main(args) == 2
+    captured = capsys.readouterr()
+    assert field in captured.err
+    assert not captured.out
+
+
 def test_cmd_rename_depth_overrides_cfg(monkeypatch, isolated_config):
     """--depth 临时覆盖 subdirs_depth 并临时开启子文件夹展开（不改配置文件）。"""
     import onomedit.cli as cli_mod

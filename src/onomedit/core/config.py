@@ -301,13 +301,17 @@ def validate_config_value(dotted_path: str, value: object) -> None:
     if dotted_path == "subdirs_depth" and (
         isinstance(value, bool) or not isinstance(value, int) or value < 0
     ):
-        raise ValueError(f"subdirs_depth {value!r} must be an integer >= 0")
+        raise ValueError(
+            tr("subdirs_depth {value} 必须是大于等于 0 的整数", value=repr(value))
+        )
     if dotted_path == "editor_timeout" and (
         isinstance(value, bool)
         or not isinstance(value, (int, float))
-        or value <= 0
+        or not 0 < value <= sys.float_info.max
     ):
-        raise ValueError(f"editor_timeout {value!r} must be greater than 0")
+        raise ValueError(
+            tr("editor_timeout {value} 必须是大于 0 的有限数", value=repr(value))
+        )
 
 
 def validate_config(cfg: Config) -> None:

@@ -468,6 +468,11 @@ def _cmd_rename(args) -> int:
             file=sys.stderr,
         )
         return 2
+    try:
+        config_mod.validate_config(cfg)
+    except ValueError as e:
+        print(tr("错误: {error}", error=e), file=sys.stderr)
+        return 2
     pipeline = RenamePipeline(
         cfg,
         on_status=lambda msg: print(msg, flush=True),
@@ -534,6 +539,11 @@ def _cmd_restore(args) -> int:
 
 
 def _restore_partial(log: RenameLogger, cfg: config_mod.Config, snapshot) -> int:
+    try:
+        config_mod.validate_config_value("editor_timeout", cfg.editor_timeout)
+    except ValueError as e:
+        print(tr("错误: {error}", error=e), file=sys.stderr)
+        return 1
     lines = [f"{old}{SEPARATOR}{new}" for old, new in snapshot.pairs]
     temp_dir = cfg.temp_dir or None
     import tempfile as _tempfile

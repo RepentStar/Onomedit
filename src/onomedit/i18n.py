@@ -51,6 +51,8 @@ _EN_US = {
     "保存": "Save",
     "重置默认": "Reset defaults",
     "（空）": "(empty)",
+    "subdirs_depth {value} 必须是大于等于 0 的整数": "subdirs_depth {value} must be an integer >= 0",
+    "editor_timeout {value} 必须是大于 0 的有限数": "editor_timeout {value} must be a finite number greater than 0",
     # Main window
     "Onomedit - 批量重命名": "Onomedit - Batch Rename",
     "文件（将按此顺序写入临时文件）": "Files (written to the edit file in this order)",
