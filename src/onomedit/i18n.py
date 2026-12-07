@@ -85,6 +85,8 @@ _EN_US = {
     "恢复完成: 成功 {success} / 失败 {failed} / 无变化 {skipped}": "Restore complete: {success} succeeded / {failed} failed / {skipped} unchanged",
     # Settings
     "Onomedit 设置": "Onomedit Settings",
+    "保存设置失败": "Could not save settings",
+    "设置已保存": "Settings saved",
     "界面": "Interface",
     "语言（重启后生效）": "Language (takes effect after restart)",
     "编辑器": "Editor",

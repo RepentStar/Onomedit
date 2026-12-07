@@ -352,9 +352,15 @@ class MainWindow:
             )
 
     def _open_settings(self) -> None:
-        SettingsWindow(self.root, cfg=self.cfg)
-        self.cfg = config_mod.load_config()
+        SettingsWindow(self.root, on_save=self._apply_settings)
+
+    def _apply_settings(self, cfg: config_mod.Config) -> None:
+        self.cfg = cfg
+        self.path_type_var.set(cfg.path_type)
+        self.subdirs_var.set(cfg.expand_subdirs)
+        self.depth_var.set(cfg.subdirs_depth)
         self._refresh()
+        self._status.configure(text=tr("设置已保存"))
 
     def _ui(self, fn) -> None:
         self.root.after(0, fn)

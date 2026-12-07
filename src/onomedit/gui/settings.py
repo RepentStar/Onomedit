@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import tkinter as tk
+from collections.abc import Callable
 from tkinter import messagebox, ttk
 
 from onomedit.core import collection
@@ -15,9 +16,16 @@ from onomedit.i18n import LANGUAGE_NAMES, SUPPORTED_LANGUAGES, set_language, tr
 class SettingsWindow(tk.Toplevel):
     """配置编辑对话框（保存后写回配置文件）。"""
 
-    def __init__(self, master=None, cfg: config_mod.Config | None = None):
+    def __init__(
+        self,
+        master=None,
+        cfg: config_mod.Config | None = None,
+        *,
+        on_save: Callable[[config_mod.Config], None] | None = None,
+    ):
         super().__init__(master)
         self.cfg = cfg or config_mod.load_config()
+        self._on_save = on_save
         set_language(self.cfg.language)
         self.title(tr("Onomedit 设置"))
         # 设置项会随功能增加而变长。允许调整窗口，并由滚动区域保证在小屏幕
@@ -238,11 +246,22 @@ class SettingsWindow(tk.Toplevel):
                 tr("配置无效"), tr("错误: {error}", error=e), parent=self
             )
             return
-        for key, value in vars(cfg).items():
-            setattr(self.cfg, key, value)
-        config_mod.save_config(self.cfg)
+        try:
+            config_mod.save_config(cfg)
+        except OSError as e:
+            messagebox.showerror(tr("保存设置失败"), str(e), parent=self)
+            return
+        self.cfg = cfg
         self.destroy()
+        if self._on_save is not None:
+            self._on_save(cfg)
 
     def _reset(self) -> None:
         self.cfg = config_mod.default_config()
-        self.destroy()
+        for dotted, var in self._vars.items():
+            group, _, key = dotted.rpartition(".")
+            obj = getattr(self.cfg, group) if group else self.cfg
+            value = getattr(obj, key)
+            if dotted == "language":
+                value = f"{LANGUAGE_NAMES[value]} ({value})"
+            var.set(value)
