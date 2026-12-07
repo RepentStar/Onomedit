@@ -7,6 +7,7 @@
 import os
 import sys
 import tempfile
+from tkinter import ttk
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -102,13 +103,24 @@ def main() -> int:
 
     # 模拟小屏幕/较矮窗口：设置内容仍可滚动到底，底部操作栏不在 Canvas 内。
     sw.geometry(f"{sw.winfo_width()}x360")
-    sw.update_idletasks()
+    root.update()
     top_view = sw._canvas.yview()
     sw._canvas.yview_moveto(1.0)
+    root.update()
     bottom_view = sw._canvas.yview()
     assert bottom_view[1] == 1.0 and bottom_view[0] > top_view[0], (
         "较矮的设置窗口应能滚动到底"
     )
+    buttons = [
+        child
+        for frame in sw.winfo_children()
+        for child in frame.winfo_children()
+        if isinstance(child, ttk.Button)
+    ]
+    assert len(buttons) == 3
+    for button in buttons:
+        bottom = button.winfo_rooty() - sw.winfo_rooty() + button.winfo_height()
+        assert button.winfo_ismapped() and bottom <= sw.winfo_height(), button.cget("text")
 
     root.after(600, root.destroy)
     root.mainloop()

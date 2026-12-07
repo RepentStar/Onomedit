@@ -31,7 +31,6 @@ class SettingsWindow(tk.Toplevel):
     def _build(self) -> None:
         pad = {"padx": 8, "pady": 4}
         viewport = ttk.Frame(self, padding=(10, 10, 10, 0))
-        viewport.pack(fill="both", expand=True)
 
         style = ttk.Style(self)
         self._canvas = tk.Canvas(
@@ -140,9 +139,9 @@ class SettingsWindow(tk.Toplevel):
         self._check("preview.distance", tr("显示距离"), row5)
         self._check("safety.sanitize", tr("安全命名（非法字符/保留名/序号）"), row5)
 
-        # 操作按钮不放进滚动区，窗口再矮也能保存或取消。
+        # 先分配操作栏的空间，滚动区占用剩余高度。
         btns = ttk.Frame(self, padding=(10, 8, 10, 10))
-        btns.pack(fill="x")
+        btns.pack(side="bottom", fill="x")
         ttk.Button(btns, text=tr("保存"), command=self._save).pack(side="right", padx=4)
         ttk.Button(btns, text=tr("重置默认"), command=self._reset).pack(
             side="right", padx=4
@@ -150,6 +149,7 @@ class SettingsWindow(tk.Toplevel):
         ttk.Button(btns, text=tr("取消"), command=self.destroy).pack(
             side="right", padx=4
         )
+        viewport.pack(fill="both", expand=True)
 
         self._fit_to_screen(body, btns, scrollbar)
 
@@ -166,6 +166,7 @@ class SettingsWindow(tk.Toplevel):
         )
         canvas_height = min(body.winfo_reqheight(), viewport_height)
         self._canvas.configure(width=canvas_width, height=canvas_height)
+        self.minsize(btns.winfo_reqwidth(), btns.winfo_reqheight())
         self.maxsize(max_width, max_height)
 
     def _update_scroll_region(self, _event=None) -> None:
