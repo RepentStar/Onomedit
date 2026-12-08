@@ -179,6 +179,7 @@ def test_rename_depth_parses():
         (["./**/*.txt"], ["root.txt", "sub/one.txt", "sub/deep/two.txt"]),
         (["./**.txt"], ["root.txt"]),
         (["-r", "*.txt"], ["root.txt", "sub/one.txt", "sub/deep/two.txt"]),
+        (["--recursive", "*.txt"], ["root.txt", "sub/one.txt", "sub/deep/two.txt"]),
         (["-r", "./sub/*.txt"], ["sub/one.txt", "sub/deep/two.txt"]),
         (["-r", "./**/sub/*.txt"], ["sub/one.txt"]),
         (
@@ -187,7 +188,8 @@ def test_rename_depth_parses():
         ),
         (["-r", "./sub"], ["sub"]),
         (["./sub", "--depth", "1"], ["sub/one.txt", "sub/deep"]),
-        (["./sub/**"], ["sub", "sub/one.txt", "sub/deep", "sub/deep/two.txt"]),
+        (["./sub/**"], ["sub/one.txt", "sub/deep/two.txt"]),
+        (["**"], ["root.txt", "notes.md", "sub/one.txt", "sub/deep/two.txt"]),
     ],
 )
 def test_rename_glob_and_depth(
@@ -209,6 +211,8 @@ def test_rename_glob_and_depth(
     ]
     assert sorted(Path(old).as_posix() for old, _ in pairs) == sorted(expected)
     assert all(Path(old) == Path(new) for old, new in pairs)
+    assert (root / "sub").is_dir()
+    assert (root / "sub" / "deep").is_dir()
 
 
 @pytest.mark.parametrize(

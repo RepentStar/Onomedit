@@ -71,6 +71,29 @@ def test_collect_recursive_glob(tmp_path, pattern, recursive):
     assert len(got) == len(expected)
 
 
+def test_collect_recursive_globs_exclude_directories_but_keep_other_inputs(tmp_path):
+    matching_dir = tmp_path / "report-folder.docx"
+    matching_dir.mkdir()
+    root_file = tmp_path / "report-root.docx"
+    nested_file = matching_dir / "report-nested.docx"
+    root_file.write_text("root", encoding="utf-8")
+    nested_file.write_text("nested", encoding="utf-8")
+
+    cases = [("report*.docx", True), ("**/report*.docx", False)]
+    expected = {str(root_file), str(nested_file)}
+    for pattern, recursive in cases:
+        got = collection.collect_paths(
+            [str(tmp_path / pattern)], recursive=recursive
+        )
+        assert set(got) == expected
+        assert len(got) == len(expected)
+
+    assert str(matching_dir) in collection.collect_paths([str(tmp_path / "*")])
+    assert collection.collect_paths([str(matching_dir)], recursive=True) == [
+        str(matching_dir)
+    ]
+
+
 @pytest.mark.parametrize("pattern", ["*.txt", "**.txt"])
 def test_collect_glob_without_globstar_stays_shallow(tmp_path, pattern):
     _make_tree(tmp_path)
@@ -82,11 +105,11 @@ def test_collect_glob_without_globstar_stays_shallow(tmp_path, pattern):
 @pytest.mark.parametrize(
     "pattern, recursive, expected",
     [
-        ("./sub/**", False, ["sub", "sub/b.txt", "sub/deep", "sub/deep/c.txt"]),
-        ("./sub/**/", False, ["sub", "sub/deep"]),
+        ("./sub/**", False, ["sub/b.txt", "sub/deep/c.txt"]),
+        ("./sub/**/", False, []),
         ("./**/sub/*.txt", True, ["sub/b.txt"]),
         ("./sub/**/../b.txt", True, ["sub/b.txt"]),
-        ("./s?b/", True, ["sub"]),
+        ("./s?b/", True, []),
         pytest.param(
             r".\**\sub\*.txt",
             True,

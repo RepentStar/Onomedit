@@ -62,18 +62,24 @@ def collect_paths(
     separators = os.sep + (os.altsep or "")
     for p in paths:
         if glob.has_magic(p):
+            tail = os.path.splitdrive(p)[1]
+            if os.altsep:
+                tail = tail.replace(os.altsep, os.sep)
+            has_globstar = "**" in tail.split(os.sep)
+            recursive_glob = recursive or has_globstar
             if recursive:
-                tail = os.path.splitdrive(p)[1]
-                if os.altsep:
-                    tail = tail.replace(os.altsep, os.sep)
-                if "**" not in tail.split(os.sep):
+                if not has_globstar:
                     trimmed = p.rstrip(separators)
                     parent, name = os.path.split(trimmed)
                     p = os.path.join(parent, "**", name) + p[len(trimmed) :]
             for match in glob.glob(p, recursive=True):
                 # 目录匹配项可能自带尾部分隔符，编辑器需要其实际名称。
                 parent, name = os.path.split(match)
-                expanded.append(match if name else parent)
+                candidate = match if name else parent
+                if os.path.exists(candidate) and (
+                    not recursive_glob or not os.path.isdir(candidate)
+                ):
+                    expanded.append(candidate)
         else:
             expanded.append(p)
     return [p for p in expanded if os.path.exists(p)]
