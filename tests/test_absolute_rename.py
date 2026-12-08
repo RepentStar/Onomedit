@@ -176,7 +176,7 @@ def test_absolute_stdin_and_clipboard(tmp_path, monkeypatch, capsys, cfg):
     assert str(source) in capsys.readouterr().out
 
 
-def test_absolute_sources_are_sorted_deduplicated_and_keep_directory_items(
+def test_absolute_sources_filter_directories_with_recursive_descendants(
     tmp_path, monkeypatch, cfg, edit
 ):
     folder = tmp_path / "root"
@@ -188,7 +188,7 @@ def test_absolute_sources_are_sorted_deduplicated_and_keep_directory_items(
     cfg.expand_subdirs = True
     cfg.subdirs_depth = 1
     cfg.sort_by = "path"
-    ordered = sorted([str(top), str(nested), str(bottom)], key=os.path.normcase)
+    ordered = sorted([str(top), str(bottom)], key=os.path.normcase)
     captured = edit(*ordered)
     outcome = RenamePipeline(cfg, absolute=True, recursive=True).run_editor_mode(
         [os.path.join("root", "*.txt"), str(top), "root"]
@@ -482,6 +482,16 @@ def test_directory_dependency_is_preflighted(tmp_path, cfg, edit, case):
         "target_contains_source": ([child, outside], [out, directory]),
         "nested_targets": ([child, outside], [out, out / "nested"]),
     }[case]
+    if case == "selected_child":
+        edit(child)
+        outcome = RenamePipeline(cfg, absolute=True).run_editor_mode(
+            list(map(str, sources))
+        )
+        assert outcome.result.skipped == [str(child)]
+        assert directory.is_dir()
+        assert child.read_text(encoding="utf-8") == "CHILD"
+        assert not out.exists()
+        return
     edit(*targets)
     with pytest.raises(PipelineError, match="目录依赖"):
         RenamePipeline(cfg, absolute=True).run_editor_mode(list(map(str, sources)))

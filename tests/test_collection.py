@@ -230,6 +230,93 @@ def test_dedupe_items_keeps_distinct(tmp_path):
     assert len(got) == 2
 
 
+def test_filter_overlapping_directories_uses_all_candidate_descendants(tmp_path):
+    parent = tmp_path / "foo"
+    child = parent / "bar"
+    child.mkdir(parents=True)
+    nested_file = child / "image.tif"
+    nested_file.write_text("image", encoding="utf-8")
+    sibling = tmp_path / "foobar"
+    sibling.mkdir()
+
+    items = [
+        PathItem(str(parent)),
+        PathItem(str(child)),
+        PathItem(str(nested_file)),
+        PathItem(str(sibling)),
+    ]
+
+    filtered = collection.filter_overlapping_directories(items)
+
+    assert [item.full for item in filtered] == [
+        str(nested_file),
+        str(sibling),
+    ]
+
+
+def test_filter_overlapping_directories_keeps_boundary_and_independent_dirs(
+    tmp_path,
+):
+    boundary = tmp_path / "boundary"
+    independent = tmp_path / "independent"
+    boundary.mkdir()
+    independent.mkdir()
+    internal = boundary / "not-selected.txt"
+    internal.write_text("content", encoding="utf-8")
+
+    items = [PathItem(str(boundary)), PathItem(str(independent))]
+
+    assert collection.filter_overlapping_directories(items) == items
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows path identity is case-insensitive")
+def test_filter_overlapping_directories_uses_platform_case_rules(tmp_path):
+    parent = tmp_path / "Parent"
+    child = parent / "Child"
+    child.mkdir(parents=True)
+
+    filtered = collection.filter_overlapping_directories(
+        [PathItem(str(parent)), PathItem(str(parent).lower() + os.sep + "child")]
+    )
+
+    assert len(filtered) == 1
+    assert filtered[0].is_dir is True
+
+
+def test_filter_overlapping_directories_recognizes_symlinked_parent(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    child = real / "child.txt"
+    child.write_text("content", encoding="utf-8")
+    alias = tmp_path / "alias"
+    try:
+        alias.symlink_to(real, target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"directory symlink unavailable: {exc}")
+
+    items = [PathItem(str(real)), PathItem(str(alias / "child.txt"))]
+
+    assert collection.filter_overlapping_directories(items) == [items[1]]
+
+
+def test_filter_overlapping_directories_keeps_symlink_entry_separate_from_target(
+    tmp_path,
+):
+    real = tmp_path / "real"
+    real.mkdir()
+    child = real / "child.txt"
+    child.write_text("content", encoding="utf-8")
+    alias = tmp_path / "alias"
+    try:
+        alias.symlink_to(real, target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"directory symlink unavailable: {exc}")
+
+    items = [PathItem(str(alias)), PathItem(str(child))]
+
+    assert collection.filter_overlapping_directories(items) == items
+
+
 def test_exclude_files(tmp_path):
     _make_tree(tmp_path)
     items = [PathItem(str(tmp_path / "a.txt")), PathItem(str(tmp_path / "sub"))]

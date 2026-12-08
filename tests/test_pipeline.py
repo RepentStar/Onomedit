@@ -733,6 +733,130 @@ def test_prepare_dedupes_nested_subdir_expand(tmp_path, isolated_config):
     assert fulls.count(str(folder / "sub" / "b.txt")) == 1
 
 
+@pytest.mark.parametrize(
+    "depth, expected",
+    [
+        (0, ["album"]),
+        (1, ["album/trip", "album/cover.jpg"]),
+        (2, ["album/trip/raw", "album/trip/day1.jpg", "album/cover.jpg"]),
+        (
+            3,
+            [
+                "album/trip/day1.jpg",
+                "album/trip/raw/image.tif",
+                "album/cover.jpg",
+            ],
+        ),
+    ],
+)
+def test_prepare_filters_directories_with_selected_descendants(
+    tmp_path, isolated_config, depth, expected
+):
+    album = tmp_path / "album"
+    (album / "trip" / "raw").mkdir(parents=True)
+    for relative in ("cover.jpg", "trip/day1.jpg", "trip/raw/image.tif"):
+        (album / relative).write_text(relative, encoding="utf-8")
+    cfg = _cfg(tmp_path, open_editor=False, expand_subdirs=True, subdirs_depth=depth)
+
+    items, _new_fulls, _temp_path = RenamePipeline(cfg).prepare([str(album)])
+
+    assert {Path(item.full).relative_to(tmp_path).as_posix() for item in items} == set(
+        expected
+    )
+
+
+def test_directory_filter_runs_after_excludes_and_execution_keeps_child_paths(
+    tmp_path, isolated_config
+):
+    root = tmp_path / "album"
+    child = root / "trip"
+    child.mkdir(parents=True)
+    cover = root / "cover.txt"
+    photo = child / "photo.txt"
+    cover.write_text("cover", encoding="utf-8")
+    photo.write_text("photo", encoding="utf-8")
+    cfg = _cfg(tmp_path, open_editor=False, expand_subdirs=True, subdirs_depth=2)
+    cfg.auto_rules = [
+        Rule(scope="stem", kind="replace", find="photo", replace="renamed-photo")
+    ]
+
+    items, new_fulls, _temp_path = RenamePipeline(cfg).prepare(
+        [str(root), str(root), str(child)]
+    )
+    outcome = RenamePipeline(cfg).run_editor_mode([str(root), str(child)])
+
+    assert [item.full for item in items] == [str(cover), str(photo)]
+    pairs = list(zip((item.full for item in items), new_fulls))
+    assert pairs == [(str(cover), str(cover)), (str(photo), str(photo))]
+    assert outcome.pairs == [
+        (str(cover), str(cover)),
+        (str(photo), str(child / "renamed-photo.txt")),
+    ]
+    assert outcome.result.success == [(str(photo), str(child / "renamed-photo.txt"))]
+    assert outcome.result.skipped == [str(cover)]
+    assert child.is_dir() and not photo.exists()
+    assert (child / "renamed-photo.txt").read_text(encoding="utf-8") == "photo"
+
+
+def test_excluded_descendant_does_not_suppress_its_directory(tmp_path, isolated_config):
+    root = tmp_path / "root"
+    child = root / "child"
+    child.mkdir(parents=True)
+    (child / "excluded.txt").write_text("content", encoding="utf-8")
+    cfg = _cfg(
+        tmp_path,
+        open_editor=False,
+        expand_subdirs=True,
+        subdirs_depth=2,
+    )
+    cfg.exclude.files = True
+
+    items, _new_fulls, _temp_path = RenamePipeline(cfg).prepare([str(root)])
+
+    assert [item.full for item in items] == [str(child)]
+
+
+def test_gui_candidate_list_uses_directory_overlap_filter(tmp_path):
+    from onomedit.gui.app import MainWindow
+
+    album = tmp_path / "album"
+    (album / "trip" / "raw").mkdir(parents=True)
+    for relative in ("cover.jpg", "trip/day1.jpg", "trip/raw/image.tif"):
+        (album / relative).write_text(relative, encoding="utf-8")
+
+    class Value:
+        def __init__(self, value):
+            self.value = value
+
+        def get(self):
+            return self.value
+
+    class Listbox:
+        def __init__(self):
+            self.items = []
+
+        def delete(self, *_args):
+            self.items.clear()
+
+        def insert(self, _index, value):
+            self.items.append(value)
+
+    window = MainWindow.__new__(MainWindow)
+    window.depth_var = Value("2")
+    window.subdirs_var = Value(True)
+    window._listed_depth = None
+    window.listbox = Listbox()
+    window.paths = [str(album)]
+    window.cfg = _cfg(tmp_path)
+
+    assert window._refresh() == 2
+    assert set(window.listbox.items) == {
+        str(album / "cover.jpg"),
+        str(album / "trip" / "day1.jpg"),
+        str(album / "trip" / "raw"),
+    }
+
+
 def _rename_one(log, old, new, content="content"):
     old.write_text(content, encoding="utf-8")
     result = Renamer(log=log).run([(str(old), str(new))])

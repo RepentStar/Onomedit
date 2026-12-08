@@ -456,6 +456,7 @@ class RenamePipeline:
                 raise PipelineError(str(exc)) from exc
         else:
             items = collection.dedupe_items(items)
+        items = collection.filter_overlapping_directories(items)
         items = collection.sort_items(
             items, self.cfg.sort_by, reverse=self.cfg.sort_reverse
         )

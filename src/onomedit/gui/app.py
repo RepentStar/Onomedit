@@ -206,7 +206,12 @@ class MainWindow:
                 shown.extend(it.full for it in items)
             else:
                 shown.append(p)
-        items = collection.dedupe_items([PathItem(p) for p in shown])
+        items = collection.apply_excludes(
+            [PathItem(p) for p in shown], self.cfg.exclude
+        )
+        items = collection.filter_overlapping_directories(
+            collection.dedupe_items(items)
+        )
         items = collection.sort_items(
             items, self.cfg.sort_by, reverse=self.cfg.sort_reverse
         )

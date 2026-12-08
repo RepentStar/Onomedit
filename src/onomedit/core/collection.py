@@ -5,6 +5,7 @@ from __future__ import annotations
 import glob
 import os
 import sys
+from pathlib import Path
 
 from onomedit.core.absolute_path import (
     AbsoluteItem,
@@ -105,6 +106,50 @@ def dedupe_items(items: list[PathItem]) -> list[PathItem]:
         seen.add(key)
         out.append(item)
     return out
+
+
+def filter_overlapping_directories(items: list[PathItem]) -> list[PathItem]:
+    """Remove directory candidates that have another selected descendant."""
+    identities = [_candidate_path_keys(item.full) for item in items]
+    lexical_directories = {
+        identities[index][0] for index, item in enumerate(items) if item.is_dir
+    }
+    resolved_directories = {
+        identities[index][1] for index, item in enumerate(items) if item.is_dir
+    }
+    lexical_overlaps: set[str] = set()
+    resolved_overlaps: set[str] = set()
+    for lexical_path, resolved_path in identities:
+        lexical_overlaps.update(
+            key
+            for parent in Path(lexical_path).parents
+            if (key := os.path.normcase(str(parent))) in lexical_directories
+        )
+        resolved_overlaps.update(
+            key
+            for parent in Path(resolved_path).parents
+            if (key := os.path.normcase(str(parent))) in resolved_directories
+        )
+    out: list[PathItem] = []
+    for index, item in enumerate(items):
+        lexical_path, resolved_path = identities[index]
+        if not item.is_dir or (
+            lexical_path not in lexical_overlaps
+            and resolved_path not in resolved_overlaps
+        ):
+            out.append(item)
+    return out
+
+
+def _candidate_path_keys(path: str) -> tuple[str, str]:
+    """Return lexical and parent-resolved identities for one directory entry."""
+    lexical_path = os.path.normpath(os.path.abspath(path))
+    parent = os.path.dirname(lexical_path)
+    resolved_entry = os.path.join(os.path.realpath(parent), os.path.basename(lexical_path))
+    return (
+        os.path.normcase(lexical_path),
+        os.path.normcase(os.path.normpath(resolved_entry)),
+    )
 
 
 def absolute_items(items: list[PathItem], cwd: str) -> list[AbsoluteItem]:
