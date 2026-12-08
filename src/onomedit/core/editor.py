@@ -72,8 +72,8 @@ def _resolve_command(args: list[str]) -> tuple[str, bool]:
     if exe is None:
         raise EditorError(
             tr(
-                "找不到可执行文件 {executable}，请检查 PATH 或配置编辑器完整路径",
-                executable=repr(first),
+                "找不到可执行文件: {executable}，请检查 PATH 或配置编辑器完整路径",
+                executable=first,
             )
         )
     return exe, exe.lower().endswith((".cmd", ".bat"))

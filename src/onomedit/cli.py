@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from collections import Counter
 
@@ -16,7 +17,7 @@ from onomedit.core import config as config_mod
 from onomedit.core.logger import SEPARATOR, RenameLogger
 from onomedit.core.pipeline import PipelineError, RenamePipeline, restore
 from onomedit.core.restore_report import restore_report
-from onomedit.i18n import choose, set_language, tr
+from onomedit.i18n import choose, get_language, set_language, tr
 
 
 def _ensure_utf8() -> None:
@@ -29,8 +30,93 @@ def _ensure_utf8() -> None:
             pass
 
 
+class _LocalizedHelpFormatter(argparse.HelpFormatter):
+    def start_section(self, heading: str) -> None:
+        headings = {
+            "positional arguments": "位置参数",
+            "options": "选项",
+            "optional arguments": "选项",
+            "required arguments": "必需参数",
+        }
+        super().start_section(tr(headings.get(heading, heading)))
+
+    def _format_usage(self, usage, actions, groups, prefix):
+        result = super()._format_usage(usage, actions, groups, prefix)
+        if get_language() != "en-US":
+            result = re.sub(r"^usage:", tr("用法:"), result)
+        return result
+
+
+class _LocalizedRawDescriptionHelpFormatter(
+    _LocalizedHelpFormatter, argparse.RawDescriptionHelpFormatter
+):
+    pass
+
+
+class _LocalizedArgumentParser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("formatter_class", _LocalizedHelpFormatter)
+        super().__init__(*args, **kwargs)
+
+    def error(self, message: str) -> None:
+        if get_language() != "en-US":
+            message = _localize_argparse_message(message)
+        self.print_usage(sys.stderr)
+        self.exit(2, f"{self.prog}: {tr('错误:')} {message}\n")
+
+
+def _localize_argparse_message(message: str) -> str:
+    subcommand_error = "argument <子命令>: invalid choice:"
+    if message.startswith(subcommand_error):
+        detail = message[len(subcommand_error) :]
+        return f"{tr('未知子命令')}:{_localize_choice_suffix(detail)}"
+
+    argument_error = re.match(r"^argument ([^:]+): (.*)$", message)
+    if argument_error:
+        argument, detail = argument_error.groups()
+        detail_labels = (
+            ("invalid choice:", "无效选项"),
+            ("invalid int value:", "无效整数值"),
+            ("invalid float value:", "无效数值"),
+            ("expected at least one argument", "至少需要一个参数"),
+            ("expected one argument", "需要一个参数"),
+        )
+        for source, target in detail_labels:
+            if detail.startswith(source):
+                separator = ":" if source.endswith(":") else ""
+                detail = tr(target) + separator + detail[len(source) :]
+                if source == "invalid choice:":
+                    detail = _localize_choice_suffix(detail)
+                break
+        if detail.startswith("ambiguous option:") and " could match " in detail:
+            detail = detail.replace(" could match ", f" {tr('可能匹配')} ", 1)
+        return f"{tr('参数')} {argument}: {detail}"
+
+    if message.startswith("the following arguments are required: "):
+        return message.replace(
+            "the following arguments are required: ",
+            tr("缺少必填参数") + ": ",
+            1,
+        )
+    if message.startswith("unrecognized arguments"):
+        return message.replace("unrecognized arguments", tr("无法识别的参数"), 1)
+    if message.startswith("ambiguous option:"):
+        return message.replace("ambiguous option", tr("选项不明确"), 1)
+    return message
+
+
+def _localize_choice_suffix(detail: str) -> str:
+    choice_list = detail.rfind(" (choose from ")
+    if choice_list < 0:
+        return detail
+    choices = detail[choice_list + len(" (choose from ") :]
+    if choices.endswith(")"):
+        choices = choices[:-1]
+    return detail[:choice_list] + f"（{tr('可选')}: {choices}）"
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _LocalizedArgumentParser(
         prog="onomedit",
         description=tr("结合外部编辑器进行批量文件重命名的工具"),
         epilog=choose(
@@ -47,7 +133,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  onomedit rename *.jpg --dry-run   Preview without applying\n"
             "  onomedit restore                  Restore the latest rename",
         ),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
+        formatter_class=_LocalizedRawDescriptionHelpFormatter,
         add_help=False,
     )
     sub = parser.add_subparsers(dest="command", metavar=tr("<子命令>"))
@@ -74,8 +160,11 @@ def _register_config_parsers(sub) -> None:
         "config",
         help=tr("查看/设置配置"),
         description=tr("查看配置、按 KEY 设置任意项、设置编辑器、重置默认。"),
-        epilog="示例:\n  onomedit config\n  onomedit config set path_type name\n  onomedit config set exclude.hidden false\n  onomedit config set-editor notepad\n  onomedit config reset",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=choose(
+            "示例:\n  onomedit config\n  onomedit config set path_type name\n  onomedit config set exclude.hidden false\n  onomedit config set-editor notepad\n  onomedit config reset",
+            "Examples:\n  onomedit config\n  onomedit config set path_type name\n  onomedit config set exclude.hidden false\n  onomedit config set-editor notepad\n  onomedit config reset",
+        ),
+        formatter_class=_LocalizedRawDescriptionHelpFormatter,
         add_help=False,
     )
     p_config.set_defaults(handler=_cmd_config)
@@ -87,8 +176,11 @@ def _register_config_parsers(sub) -> None:
         description=tr(
             "按 KEY 设置配置项，支持点路径（如 exclude.hidden），值按类型推断。"
         ),
-        epilog='示例:\n  onomedit config set editor_timeout 60\n  onomedit config set exclude.hidden false\n  onomedit config set auto_rules \'[{"scope":"stem","kind":"replace","find":"a","replace":"b"}]\'',
-        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=choose(
+            '示例:\n  onomedit config set editor_timeout 60\n  onomedit config set exclude.hidden false\n  onomedit config set auto_rules \'[{"scope":"stem","kind":"replace","find":"a","replace":"b"}]\'',
+            'Examples:\n  onomedit config set editor_timeout 60\n  onomedit config set exclude.hidden false\n  onomedit config set auto_rules \'[{"scope":"stem","kind":"replace","find":"a","replace":"b"}]\'',
+        ),
+        formatter_class=_LocalizedRawDescriptionHelpFormatter,
         add_help=False,
     )
     p_set.add_argument("key", help=tr("配置键，支持点路径（如 exclude.hidden）"))
@@ -103,8 +195,11 @@ def _register_config_parsers(sub) -> None:
         description=tr(
             "设置外部编辑器命令（可含参数）。多标签编辑器（如 VSCode）可再配合 config set multi_tab true。"
         ),
-        epilog='示例:\n  onomedit config set-editor notepad\n  onomedit config set-editor code -w\n  onomedit config set-editor "C:\\Program Files\\Notepad++\\notepad++.exe"',
-        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=choose(
+            '示例:\n  onomedit config set-editor notepad\n  onomedit config set-editor code -w\n  onomedit config set-editor "C:\\Program Files\\Notepad++\\notepad++.exe"',
+            'Examples:\n  onomedit config set-editor notepad\n  onomedit config set-editor code -w\n  onomedit config set-editor "C:\\Program Files\\Notepad++\\notepad++.exe"',
+        ),
+        formatter_class=_LocalizedRawDescriptionHelpFormatter,
         add_help=False,
     )
     p_set_editor.add_argument("command", nargs="+", help=tr("编辑器命令（可含参数）"))
@@ -114,8 +209,8 @@ def _register_config_parsers(sub) -> None:
         "reset",
         help=tr("重置默认配置"),
         description=tr("把配置恢复为默认值。"),
-        epilog="示例:\n  onomedit config reset",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=choose("示例:\n  onomedit config reset", "Examples:\n  onomedit config reset"),
+        formatter_class=_LocalizedRawDescriptionHelpFormatter,
         add_help=False,
     )
     p_reset.set_defaults(handler=_cmd_config_reset)
@@ -151,7 +246,7 @@ def _register_rename_parser(sub) -> None:
             "  onomedit rename *.txt --exclude h d --dry-run  Exclude hidden files and folders\n"
             "  dir /b *.jpg | onomedit rename  Read paths from stdin",
         ),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
+        formatter_class=_LocalizedRawDescriptionHelpFormatter,
         add_help=False,
     )
     p_rename.add_argument(
@@ -189,7 +284,7 @@ def _register_rename_parser(sub) -> None:
         help=choose(
             "临时重命名顺序："
             "default 原顺序、name 名称、path 路径、mtime 修改时间、ctime 创建时间、size 大小",
-            "Temporary rename order: default, name, path, mtime, ctime, or size",
+            "Temporary rename order: default (input order), name, path, mtime (modification time), ctime (creation time), size",
         ),
     )
     p_rename.add_argument(
@@ -230,7 +325,7 @@ def _register_rename_parser(sub) -> None:
         help=choose(
             "临时排除路径类型（可多次/多值）：f/file 文件、d/dir 目录、l/link 符号链接、"
             "r/readonly 只读、h/hidden 隐藏、s/system 系统；在现有配置 exclude.* 基础上追加",
-            "Temporarily exclude types (repeatable): f/file, d/dir, l/link, r/readonly, h/hidden, s/system",
+            "Temporarily exclude types (repeatable): f/file, d/dir, l/link, r/readonly, h/hidden, s/system; add to existing exclude.* settings",
         ),
     )
     p_rename.set_defaults(handler=_cmd_rename)
@@ -246,8 +341,11 @@ def _register_restore_history_parsers(sub) -> None:
             "Restore one session at a time. Use --all for all remaining sessions or --partial to filter the current session.\n"
             "Default and --all modes show the entry count and ask for [y/N] confirmation; --yes skips confirmation.",
         ),
-        epilog="示例:\n  onomedit restore\n  onomedit restore --all\n  onomedit restore --partial\n  onomedit restore --all --yes",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=choose(
+            "示例:\n  onomedit restore\n  onomedit restore --all\n  onomedit restore --partial\n  onomedit restore --all --yes",
+            "Examples:\n  onomedit restore\n  onomedit restore --all\n  onomedit restore --partial\n  onomedit restore --all --yes",
+        ),
+        formatter_class=_LocalizedRawDescriptionHelpFormatter,
         add_help=False,
     )
     p_restore.add_argument(
@@ -266,8 +364,8 @@ def _register_restore_history_parsers(sub) -> None:
             "显示重命名记录（旧路径<-->新路径）；--all 显示全部历史。",
             "Show rename records (old path <--> new path); --all shows all history.",
         ),
-        epilog="示例:\n  onomedit history\n  onomedit history --all",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=choose("示例:\n  onomedit history\n  onomedit history --all", "Examples:\n  onomedit history\n  onomedit history --all"),
+        formatter_class=_LocalizedRawDescriptionHelpFormatter,
         add_help=False,
     )
     p_history.add_argument("--all", action="store_true", help=tr("查看全部历史"))
@@ -279,8 +377,8 @@ def _register_utility_parsers(sub) -> None:
         "gui",
         help=tr("启动图形界面"),
         description=tr("启动图形界面（依赖 ttkbootstrap；未安装时给出提示）。"),
-        epilog="示例:\n  onomedit gui",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=choose("示例:\n  onomedit gui", "Examples:\n  onomedit gui"),
+        formatter_class=_LocalizedRawDescriptionHelpFormatter,
         add_help=False,
     )
     p_gui.set_defaults(handler=_cmd_gui)
@@ -289,8 +387,8 @@ def _register_utility_parsers(sub) -> None:
         "version",
         help=tr("版本信息"),
         description=tr("显示版本号。"),
-        epilog="示例:\n  onomedit version",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=choose("示例:\n  onomedit version", "Examples:\n  onomedit version"),
+        formatter_class=_LocalizedRawDescriptionHelpFormatter,
         add_help=False,
     )
     p_version.set_defaults(handler=_cmd_version)
@@ -305,7 +403,7 @@ def _register_utility_parsers(sub) -> None:
             f"Supported shells: {', '.join(completion.supported_shells())}.",
         ),
         epilog=completion.completion_usage(),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
+        formatter_class=_LocalizedRawDescriptionHelpFormatter,
         add_help=False,
     )
     p_comp.add_argument(
@@ -331,7 +429,7 @@ def _cmd_help(args) -> int:
                         ),
                         file=sys.stderr,
                     )
-                    return 1
+                    return 2
                 sub.print_help()
                 return 0
     parser.print_help()
@@ -355,7 +453,11 @@ def _cmd_config_set(args) -> int:
     except ValueError as e:
         print(tr("错误: {error}", error=e), file=sys.stderr)
         return 1
-    config_mod.save_config(cfg)
+    try:
+        config_mod.save_config(cfg)
+    except OSError as e:
+        print(tr("错误: {error}", error=tr("保存配置失败: {error}", error=e)), file=sys.stderr)
+        return 1
     if args.key == "language":
         set_language(cfg.language)
     print(desc)
@@ -365,14 +467,22 @@ def _cmd_config_set(args) -> int:
 def _cmd_set_editor(args) -> int:
     cfg = config_mod.load_config()
     cfg.editor = " ".join(args.command)
-    config_mod.save_config(cfg)
+    try:
+        config_mod.save_config(cfg)
+    except OSError as e:
+        print(tr("错误: {error}", error=tr("保存配置失败: {error}", error=e)), file=sys.stderr)
+        return 1
     print(tr("编辑器已设置为: {editor}", editor=cfg.editor))
     return 0
 
 
 def _cmd_config_reset(args) -> int:
     cfg = config_mod.default_config()
-    config_mod.save_config(cfg)
+    try:
+        config_mod.save_config(cfg)
+    except OSError as e:
+        print(tr("错误: {error}", error=tr("保存配置失败: {error}", error=e)), file=sys.stderr)
+        return 1
     print(tr("配置已重置为默认值"))
     return 0
 
@@ -640,8 +750,10 @@ def _cmd_gui(args) -> int:
         from onomedit.gui.app import main as gui_main
     except ImportError as e:
         print(
-            "错误: GUI 依赖 ttkbootstrap 未安装。请安装: uv pip install ttkbootstrap "
-            f"（{e}）",
+            tr(
+                "错误: GUI 依赖 ttkbootstrap 未安装。请安装: uv pip install ttkbootstrap （{error}）",
+                error=e,
+            ),
             file=sys.stderr,
         )
         return 1

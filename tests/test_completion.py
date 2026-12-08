@@ -1,5 +1,11 @@
 """CLI 补全生成：completion 子命令与各 shell 脚本内容守卫。"""
 
+import json
+import os
+import shlex
+import shutil
+import subprocess
+
 import pytest
 
 from onomedit.cli import build_parser
@@ -138,3 +144,185 @@ def test_cli_parses_completion_shell():
 def test_cli_rejects_unknown_shell():
     with pytest.raises(SystemExit):
         build_parser().parse_args(["completion", "tcsh"])
+
+
+@pytest.mark.parametrize("shell", completion.supported_shells())
+def test_generated_scripts_localize_all_program_text_and_keep_contract(shell):
+    from onomedit import i18n
+
+    previous = i18n.get_language()
+    try:
+        i18n.set_language("zh-CN")
+        chinese = completion.completion_for(shell)
+        i18n.set_language("en-US")
+        english = completion.completion_for(shell)
+    finally:
+        i18n.set_language(previous)
+
+    assert chinese.endswith("\n") and english.endswith("\n")
+    assert "\r\n" not in chinese and "\r\n" not in english
+    if shell == "fish":
+        assert "-l absolute" in chinese and "-l absolute" in english
+    else:
+        assert "--absolute" in chinese and "--absolute" in english
+    if shell == "fish":
+        assert "-l recursive" in chinese and "-l recursive" in english
+        assert "-l path-type" in chinese and "full" in chinese
+        assert "-l path-type" in english and "full" in english
+    else:
+        assert "--recursive" in chinese and "--recursive" in english
+        assert "--path-type" in chinese and "full" in chinese
+        assert "--path-type" in english and "full" in english
+    assert not any("\u4e00" <= char <= "\u9fff" for char in english)
+    assert ("# 生成:" in chinese) and ("# Generate:" in english)
+    if shell == "psc":
+        assert "tip='Batch rename in editor mode'" in english
+        assert "tip='File name only'" in english
+        assert "tip='Generate bash completion'" in english
+
+
+@pytest.mark.parametrize("shell", completion.supported_shells())
+def test_generated_scripts_complete_config_keys_and_language_values(shell):
+    script = completion.completion_for(shell)
+    for candidate in ("language", "editor_timeout", "path_type"):
+        assert candidate in script
+    assert "zh-CN" in script and "en-US" in script
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash runtime is unavailable")
+def test_bash_config_completion_candidates_follow_token_position():
+    cases = (
+        (("onomedit", "config", "s"), "set set-editor"),
+        (("onomedit", "config", "set", "path"), "path_type"),
+        (("onomedit", "config", "set", "language", "e"), "en-US"),
+        (("onomedit", "config", "set", "path_type", "s"), ""),
+        (("onomedit", "config", "set-editor", "s"), ""),
+    )
+    script = completion.completion_for("bash")
+    for tokens, expected in cases:
+        words = " ".join(shlex.quote(token) for token in tokens)
+        cword = len(tokens) - 1
+        invocation = (
+            f"COMP_WORDS=({words}); COMP_CWORD={cword}; _onomedit; "
+            "printf '%s\\n' \"${COMPREPLY[@]}\""
+        )
+        result = subprocess.run(
+            _bash_command() + ["-c", script + "\n" + invocation],
+            check=True,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        assert " ".join(result.stdout.split()) == expected
+
+
+def _bash_command():
+    executable = shutil.which("bash")
+    if os.name == "nt" and executable.lower().endswith("system32\\bash.exe"):
+        # The legacy WSL bash.exe wrapper expands variables before invoking bash.
+        return [shutil.which("wsl.exe"), "--exec", "/bin/bash"]
+    return [executable]
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="PowerShell runtime is unavailable")
+@pytest.mark.parametrize("shell", ["pwsh", "psc"])
+def test_pwsh_config_completion_candidates_follow_token_position(shell):
+    cases = [
+        ("onomedit config ", ""),
+        ("onomedit config s", "s"),
+        ("onomedit config set path", "path"),
+        ("onomedit config set language en", "en"),
+        ("onomedit config set language ", ""),
+        ("onomedit config set path_type s", "s"),
+        ("onomedit config set path_type ", ""),
+        ("onomedit config set-editor s", "s"),
+        ("onomedit config reset ", ""),
+        ("onomedit config set language en-US ", ""),
+    ]
+    powershell_cases = ",".join(
+        f"@{{line='{line}'; word='{word}'}}" for line, word in cases
+    )
+    command = """
+function Register-ArgumentCompleter {
+    param([switch]$Native, [string[]]$CommandName, [scriptblock]$ScriptBlock)
+    $script:completer = $ScriptBlock
+}
+""" + completion.completion_for(shell) + f"""
+$results = foreach ($case in @({powershell_cases})) {{
+    $line = $case.line
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput($line, [ref]$null, [ref]$null)
+    $commandAst = $ast.Find({{ param($node) $node -is [System.Management.Automation.Language.CommandAst] }}, $true)
+    $matches = @(& $script:completer $case.word $commandAst $line.Length | ForEach-Object CompletionText)
+    [PSCustomObject]@{{ line = $line; candidates = @($matches) }}
+}}
+$results | ConvertTo-Json -Compress
+"""
+    result = subprocess.run(
+        [shutil.which("pwsh"), "-NoProfile", "-Command", command],
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+    )
+    rows = json.loads(result.stdout)
+    expected = [
+        ["set", "set-editor", "reset"],
+        ["set", "set-editor"],
+        ["path_type"],
+        ["en-US"],
+        ["zh-CN", "en-US"],
+        [],
+        [],
+        [],
+        [],
+        [],
+    ]
+    assert [row["candidates"] for row in rows] == expected
+
+
+def test_zsh_and_fish_config_templates_guard_each_argument_position():
+    zsh = completion.completion_for("zsh")
+    config_case = zsh.split("        config)\n", 1)[1].split("        completion)", 1)[0]
+    assert "(( CURRENT == 3 ))" in config_case
+    assert "(( CURRENT == 4 )) && [[ \"$words[3]\" == set ]]" in config_case
+    assert "(( CURRENT == 5 )) && [[ \"$words[3]\" == set && \"$words[4]\" == language ]]" in config_case
+
+    fish = completion.completion_for("fish")
+    assert "__fish_is_nth_token 3" in fish
+    assert "__fish_is_nth_token 4" in fish
+    assert "__fish_is_nth_token 5" in fish
+    assert "__fish_seen_argument language; and __fish_is_nth_token 5" in fish
+
+
+def test_zsh_language_candidates_match_the_language_value_token_only():
+    import re
+
+    zsh = completion.completion_for("zsh")
+    config_case = zsh.split("        config)\n", 1)[1].split("        completion)", 1)[0]
+    match = re.search(
+        r"if \(\( CURRENT == (?P<current>\d+) \)\) && \[\[ (?P<checks>.*?) \]\]; then\s+"
+        r"_values 'language' (?P<candidates>[^\n]+)",
+        config_case,
+        re.DOTALL,
+    )
+    assert match is not None
+    current_position = int(match.group("current"))
+    token_checks = [
+        (int(index), value)
+        for index, value in re.findall(r'"\$words\[(\d+)\]" == ([a-z-]+)', match.group("checks"))
+    ]
+    candidates = match.group("candidates").split()
+
+    def language_candidates(words, current):
+        if current != current_position:
+            return []
+        if not all(index < len(words) and words[index - 1] == value for index, value in token_checks):
+            return []
+        return candidates
+
+    assert language_candidates(["onomedit", "config", "set", "language", "en"], 5) == [
+        "zh-CN",
+        "en-US",
+    ]
+    assert language_candidates(["onomedit", "config", "set", "path_type", "en"], 5) == []
+    assert language_candidates(["onomedit", "config", "language", "set", "en"], 5) == []
+    assert language_candidates(["onomedit", "config", "set", "language"], 4) == []

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import ast
+from pathlib import Path
+
 import pytest
 
 from onomedit import i18n
@@ -44,5 +47,59 @@ def test_config_persists_language(isolated_config):
 
 
 def test_config_rejects_unsupported_language():
+    i18n.set_language("en-US")
     with pytest.raises(ValueError, match="unsupported language"):
         config.set_value(config.default_config(), "language", "fr-FR")
+
+
+def test_english_cli_catalog_covers_parser_and_core_error_templates():
+    required_messages = (
+        "未知子命令: {topic}（可执行 onomedit help 查看全部）",
+        "没有可处理的文件（路径不存在或剪贴板为空）",
+        "应用排除规则后没有可处理的文件",
+        "临时文件行数 {actual} 与文件数 {expected} 不一致，已中止（防止错位改名）",
+        "检测到目标重名，已中止（未执行任何重命名）:",
+        "  目标: {target}",
+        "需要布尔值（true/false/1/0）: {value!r}",
+        "日志写入失败，文件已移动: {error}",
+        "无效的 Windows 路径段 {name!r}",
+        "找不到可执行文件: {executable}，请检查 PATH 或配置编辑器完整路径",
+        "--absolute 仅适用于 full 路径类型",
+        "用法:",
+        "错误:",
+        "无效选项",
+        "缺少必填参数: {arguments}",
+        "无法识别的参数",
+        "未知子命令",
+    )
+    missing = [message for message in required_messages if message not in i18n._EN_US]
+    assert not missing, f"English CLI catalog is missing: {missing}"
+
+
+def test_every_static_cli_tr_message_has_an_english_catalog_entry():
+    root = Path(__file__).resolve().parents[1]
+    modules = (
+        "src/onomedit/cli.py",
+        "src/onomedit/core/config.py",
+        "src/onomedit/core/editor.py",
+        "src/onomedit/core/absolute_path.py",
+        "src/onomedit/core/absolute_rename.py",
+        "src/onomedit/core/pipeline.py",
+        "src/onomedit/core/tempfile_mgr.py",
+        "src/onomedit/core/restore_report.py",
+    )
+    missing = []
+    for module in modules:
+        tree = ast.parse((root / module).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "tr"
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+                and node.args[0].value not in i18n._EN_US
+            ):
+                missing.append(f"{module}:{node.lineno}: {node.args[0].value}")
+    assert not missing, f"Static CLI translation keys lack English entries: {missing}"

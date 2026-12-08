@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from onomedit.core import config as config_mod
 from onomedit.i18n import EN_US, choose, get_language, tr
 
 # 值型选项的补全取值（flag -> 候选）；行内末尾加 = 让 shell 补 `=`.
@@ -71,7 +72,7 @@ _SUB_TIPS: dict[str, str] = {
 _FLAG_TIPS: dict[str, str] = {
     "--dry-run": "预览不执行",
     "--no-editor": "跳过编辑器直接重命名",
-    "--absolute": "本次使用绝对路径编辑（仅适用于 full）",
+    "--absolute": "使用绝对路径编辑（仅适用于 full）",
     "--multi-tab": "多标签编辑器适配",
     "--reverse": "反转排序顺序",
     "-r": "递归匹配通配符",
@@ -138,26 +139,41 @@ def completion_for(shell: str) -> str:
     script = _GENERATORS[key]()
     if get_language() != EN_US:
         return script
-    replacements = (
-        ("生成 shell 补全脚本", "Generate a shell completion script"),
-        ("查看/设置配置", "View/change configuration"),
-        ("启动图形界面", "Start the graphical interface"),
-        ("显示帮助信息", "Show help"),
-        ("查看重命名日志", "View rename history"),
-        ("编辑器模式批量重命名", "Batch rename in editor mode"),
-        ("恢复重命名", "Restore renames"),
-        ("跳过恢复确认", "Skip restore confirmation"),
-        ("版本信息", "Version information"),
-        ("完整路径", "Full path"),
-        ("仅文件名", "File name only"),
-        ("不含扩展名", "Without extension"),
-        ("仅扩展名", "Extension only"),
-        ("生成", "Generate"),
-        ("补全", "completion"),
-        ("安装", "Install"),
+    script_text = (
+        "生成 shell 补全脚本", "查看/设置配置", "启动图形界面", "显示帮助信息",
+        "查看重命名日志", "编辑器模式批量重命名", "恢复重命名", "跳过恢复确认",
+        "版本信息", "完整路径", "完整文件名", "不含扩展名", "仅扩展名",
+        "预览不执行", "跳过编辑器直接重命名", "使用绝对路径编辑（仅适用于 full）",
+        "多标签编辑器适配", "反转排序顺序", "递归匹配通配符", "编辑器等待超时（秒）",
+        "目录搜索深度（层级）", "重命名顺序", "排除的类型", "路径类型",
+        "作用于全部历史", "用编辑器筛选日志行", "设置配置项", "设置编辑器",
+        "重置默认配置", "生成 {shell} 补全", "生成:", "安装到", "安装:", "用法:",
+        "配合 PSCompletions 模块（候选带 tip 提示）。把本脚本存为独立文件后在",
+        "$PROFILE 中 . 加载，或按 PSCompletions 的做法放置为补全文件。",
+        "已敲入的参数（不含最后一个补全中的词）",
+        "已知子命令；只有完整命中才视为子命令。否则视为第一级补全——CommandElements",
+        "会把正在补全的半截词也算作元素，直接取 $tokens[1] 会让一级子命令补全失效。",
+        "值型选项的取值补全", "当前补全目标前一个参数（用于值型选项）", "值型选项的取值",
+        "子命令", "子命令候选（带 tip）", "值型选项 -> 取值候选（带 tip）",
+        "rename 子命令的选项候选（带 tip）；布尔选项与值型选项",
+        "值型选项判断：末位已是完成选项看末位；末位是正补的取值则看前一个。",
+        "临时重命名顺序：", "default 原顺序、name 名称、path 路径、mtime 修改时间、ctime 创建时间、size 大小",
+        "安装到 ~/.bashrc:  source /path/to/onomedit.bash",
+        "放到 fpath, 如 ~/.zfunc/_onomedit, 并确保 ~/.zfunc 在 fpath 中", "然后 compinit.",
+        "把下面内容写入 $PROFILE (或单独文件后在 profile 中 . 或 Import)",
+        "安装到 ~/.config/fish/completions/onomedit.fish", "恢复全部历史",
+        "编辑器筛选日志行", "查看全部历史",
+        "简体中文", "默认", "名称", "路径", "修改时间", "创建时间", "大小", "链接",
+        "文件", "目录", "秒", "层级", "类型", "键", "预览不执行", "跳过编辑器",
+        "多标签编辑器", "反转顺序", "编辑器等待超时", "目录搜索深度", "排除类型",
+        "全部历史", "恢复全部剩余撤销记录", "部分恢复", "全部剩余历史", "候选带 tip 提示",
+        "配置项", "已敲入的完成参数；不含正在补全的半截词，由 prevIdx 处理。",
+        "仅当 $tokens[1] 完整命中已知子命令才视为子命令；否则视为第一级补全——",
+        "CommandElements 会把正在补全的半截词也算作元素，直接取 $tokens[1] 会让",
+        "一级子命令补全失效。",
     )
-    for source, translated in replacements:
-        script = script.replace(source, translated)
+    for source in sorted(script_text, key=len, reverse=True):
+        script = script.replace(source, tr(source))
     return script
 
 
@@ -193,18 +209,47 @@ def _ps_shell_array() -> str:
     return ",".join(f"'{s}'" for s in _SUPPORTED_SHELLS)
 
 
+def _config_keys() -> tuple[str, ...]:
+    """Return valid dotted configuration paths for config set completion."""
+
+    def flatten(prefix: str, value: dict) -> list[str]:
+        result = []
+        for key, item in value.items():
+            name = f"{prefix}.{key}" if prefix else key
+            if isinstance(item, dict):
+                result.extend(flatten(name, item))
+            else:
+                result.append(name)
+        return result
+
+    return tuple(flatten("", config_mod.to_dict(config_mod.default_config())))
+
+
+def _config_key_list() -> str:
+    return " ".join(_config_keys())
+
+
 def _gen_bash() -> str:
     words = _sub_list()
     # 每个子命令的选项（含值型）与取值补全，写进 case 分支。
     rename_case = _bash_case("rename", _BOOL_FLAGS["rename"], _VALUE_FLAGS["rename"])
     restore_case = _bash_case("restore", _BOOL_FLAGS["restore"], [])
     history_case = _bash_case("history", _BOOL_FLAGS["history"], [])
-    config_case = """\
+    config_case = f"""\
         config)
-            case "$prev" in
-                set) comps="--help" ;;
-                *)    comps="set set-editor reset" ;;
-            esac
+            if [ "$COMP_CWORD" -eq 2 ]; then
+                comps="set set-editor reset"
+            else
+                case "$prev" in
+                    set) comps="{_config_key_list()}" ;;
+                    language)
+                        if [ "${{COMP_WORDS[2]}}" = "set" ]; then
+                            comps="zh-CN en-US"
+                        fi
+                        ;;
+                    *) comps="" ;;
+                esac
+            fi
             ;;
 """
     return f"""# bash completion for onomedit
@@ -300,10 +345,16 @@ _onomedit() {{
             _arguments -s '--all[查看全部历史]'
             ;;
         config)
-            _arguments -s \
-                'set:设置配置项' \
-                'set-editor:设置编辑器' \
-                'reset:重置默认配置'
+            if (( CURRENT == 5 )) && [[ "$words[3]" == set && "$words[4]" == language ]]; then
+                _values 'language' zh-CN en-US
+            elif (( CURRENT == 4 )) && [[ "$words[3]" == set ]]; then
+                _values 'key' {_config_key_list()}
+            elif (( CURRENT == 3 )); then
+                _arguments -s \
+                    'set:设置配置项' \
+                    'set-editor:设置编辑器' \
+                    'reset:重置默认配置'
+            fi
             ;;
         completion)
             _arguments -s '1:shell:({_shell_list()})'
@@ -358,6 +409,7 @@ Register-ArgumentCompleter -Native -CommandName onomedit, onomedit.exe -ScriptBl
         '--sort-by'   = 'default','name','path','mtime','ctime','size'
         '--exclude'   = 'f','file','d','dir','l','link','r','readonly','h','hidden','s','system'
     }}
+    $configKeys = '{_config_key_list()}'.Split(' ')
 
     {_pwsh_main_body(words)}
 }}
@@ -373,6 +425,18 @@ def _pwsh_main_body(words: str) -> str:
         $tokens.Count - 1
     }}
     $last = if ($prevIdx -ge 0) {{ $tokens[$prevIdx] }} else {{ '' }}
+    if ($cmd -eq 'config' -and $tokens.Count -gt 2 -and $tokens[2] -eq 'set') {{
+        if ($last -eq 'language') {{
+            'zh-CN','en-US' | Where-Object {{ $_ -like "$wordToComplete*" }} |
+                ForEach-Object {{ [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) }}
+            return
+        }}
+        if ($last -eq 'set') {{
+            $configKeys | Where-Object {{ $_ -like "$wordToComplete*" }} |
+                ForEach-Object {{ [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) }}
+        }}
+        return
+    }}
     if ($valueMap.ContainsKey($last)) {{
         $valueMap[$last] | Where-Object {{ $_ -like "$wordToComplete*" }} |
             ForEach-Object {{ [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) }}
@@ -388,7 +452,11 @@ def _pwsh_main_body(words: str) -> str:
         }}
         'restore' {{ $candidates = '--all','--partial','--yes' }}
         'history' {{ $candidates = '--all' }}
-        'config'  {{ $candidates = 'set','set-editor','reset' }}
+        'config'  {{
+            if ($tokens.Count -eq 2 -or ($tokens.Count -eq 3 -and $wordToComplete -ne '' -and $tokens[2] -eq $wordToComplete)) {{
+                $candidates = 'set','set-editor','reset'
+            }}
+        }}
         'completion' {{ $candidates = {_ps_shell_array()} }}
         'help'    {{ $candidates = '{words}'.Split(' ') }}
         default   {{ $candidates = @() }}
@@ -425,13 +493,19 @@ def _gen_fish() -> str:
         )
     )
     lines.append(
-        "complete -c onomedit -f -n '__fish_seen_subcommand_from rename' -s r -d '递归匹配通配符'"
+        f"complete -c onomedit -f -n '__fish_seen_subcommand_from rename' -s r -d '{tr(_FLAG_TIPS['-r'])}'"
     )
     lines.extend(_fish_sub("restore", ["--all", "--partial", "--yes"], {}))
     lines.extend(_fish_sub("history", ["--all"], {}))
     lines.extend(_fish_sub("config", [], {}))
     lines.append(
-        "complete -c onomedit -f -n '__fish_seen_subcommand_from config' -a 'set set-editor reset'"
+        "complete -c onomedit -f -n '__fish_seen_subcommand_from config; and __fish_is_nth_token 3' -a 'set set-editor reset'"
+    )
+    lines.append(
+        f"complete -c onomedit -f -n '__fish_seen_subcommand_from config; and __fish_seen_subcommand_from set; and __fish_is_nth_token 4' -a '{_config_key_list()}'"
+    )
+    lines.append(
+        "complete -c onomedit -f -n '__fish_seen_subcommand_from config; and __fish_seen_subcommand_from set; and __fish_seen_argument language; and __fish_is_nth_token 5' -a 'zh-CN en-US'"
     )
     lines.append(
         "complete -c onomedit -f -n '__fish_seen_subcommand_from completion' -a 'bash zsh pwsh fish psc'"
@@ -446,12 +520,14 @@ def _fish_sub(sub: str, bools: list[str], value_flags: dict[str, str]) -> list[s
     lines = []
     cond = f"__fish_seen_subcommand_from {sub}"
     for flag in bools:
-        lines.append(f"complete -c onomedit -f -n '{cond}' -l {flag[2:]} -d '{flag}'")
+        lines.append(
+            f"complete -c onomedit -f -n '{cond}' -l {flag[2:]} -d '{tr(_FLAG_TIPS.get(flag, flag))}'"
+        )
     for flag, vals in value_flags.items():
         name = flag[2:]
         if vals:
             lines.append(
-                f"complete -c onomedit -f -n '{cond}' -l {name} -x -a '{vals}' -d '{name}'"
+                f"complete -c onomedit -f -n '{cond}' -l {name} -x -a '{vals}' -d '{tr(_FLAG_TIPS.get(flag, flag))}'"
             )
         else:
             lines.append(
@@ -473,7 +549,7 @@ def _ps_value_block(flag: str) -> str:
     vals = _VALUE_TIPS[flag]
     for i, v in enumerate(vals):
         comma = "," if i < len(vals) - 1 else ""
-        lines.append(f"{pad}@{{ name='{v}'; tip='{_VALUE_TIPS[flag][v]}' }}{comma}")
+        lines.append(f"{pad}@{{ name='{v}'; tip='{tr(_VALUE_TIPS[flag][v])}' }}{comma}")
     lines.append("        )")
     return "\n".join(lines)
 
@@ -488,7 +564,7 @@ def _gen_psc() -> str:
     )
     value = "\n".join(_ps_value_block(f) for f in _VALUE_TIPS)
     shells = "\n".join(
-        _ps_item(s, "生成 " + s + " 补全", indent=12) for s in supported_shells()
+        _ps_item(s, tr("生成 {shell} 补全", shell=s), indent=12) for s in supported_shells()
     )
     return f"""# PSCompletions completion for onomedit
 # 生成: onomedit completion psc
@@ -517,6 +593,7 @@ Register-ArgumentCompleter -CommandName onomedit, onomedit.exe -ScriptBlock {{
     $valueMap = @{{
 {value}
     }}
+    $configKeys = '{_config_key_list()}'.Split(' ')
 
     # rename 子命令的选项候选（带 tip）；布尔选项与值型选项
     $renameOpts = @(
@@ -530,6 +607,22 @@ Register-ArgumentCompleter -CommandName onomedit, onomedit.exe -ScriptBlock {{
         $tokens.Count - 1
     }}
     $last = if ($prevIdx -ge 0) {{ $tokens[$prevIdx] }} else {{ '' }}
+    if ($cmd -eq 'config' -and $tokens.Count -gt 2 -and $tokens[2] -eq 'set') {{
+        if ($last -eq 'language') {{
+            @(
+                @{{ name='zh-CN'; tip='{tr("简体中文")}' }}
+                @{{ name='en-US'; tip='English' }}
+            ) | Where-Object {{ $_.name -like "$wordToComplete*" }} |
+                ForEach-Object {{ [System.Management.Automation.CompletionResult]::new($_.name, $_.name, 'ParameterValue', $_.tip) }}
+            return
+        }}
+        if ($last -eq 'set') {{
+            $configKeys | ForEach-Object {{ [PSCustomObject]@{{ name=$_; tip=$_ }} }} |
+                Where-Object {{ $_.name -like "$wordToComplete*" }} |
+                ForEach-Object {{ [System.Management.Automation.CompletionResult]::new($_.name, $_.name, 'ParameterValue', $_.tip) }}
+        }}
+        return
+    }}
     if ($valueMap.ContainsKey($last)) {{
         $valueMap[$last] | Where-Object {{ $_.name -like \"$wordToComplete*\" }} |
             ForEach-Object {{ [System.Management.Automation.CompletionResult]::new($_.name, $_.name, 'ParameterValue', $_.tip) }}
@@ -542,7 +635,11 @@ Register-ArgumentCompleter -CommandName onomedit, onomedit.exe -ScriptBlock {{
         'rename'     {{ $candidates = $renameOpts }}
         'restore'    {{ $candidates = @(@{{ name='--all'; tip='恢复全部历史' }}, @{{ name='--partial'; tip='用编辑器筛选日志行' }}, @{{ name='--yes'; tip='跳过恢复确认' }}) }}
         'history'    {{ $candidates = @(@{{ name='--all'; tip='查看全部历史' }}) }}
-        'config'     {{ $candidates = @(@{{ name='set'; tip='设置配置项' }}, @{{ name='set-editor'; tip='设置编辑器' }}, @{{ name='reset'; tip='重置默认配置' }}) }}
+        'config'     {{
+            if ($tokens.Count -eq 2 -or ($tokens.Count -eq 3 -and $wordToComplete -ne '' -and $tokens[2] -eq $wordToComplete)) {{
+                $candidates = @(@{{ name='set'; tip='设置配置项' }}, @{{ name='set-editor'; tip='设置编辑器' }}, @{{ name='reset'; tip='重置默认配置' }})
+            }}
+        }}
         'completion' {{ $candidates = @(
 {shells}
         ) }}

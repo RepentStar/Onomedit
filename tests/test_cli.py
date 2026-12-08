@@ -1,10 +1,13 @@
 """CLI：rename 参数解析与 restore 确认。"""
 
 import argparse
+import builtins
 import io
 import json
+import re
 from contextvars import copy_context
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -12,6 +15,445 @@ from onomedit.cli import build_parser
 from onomedit.core import collection
 from onomedit.core import config as config_mod
 from onomedit.core.logger import RenameLogger
+
+
+@pytest.fixture
+def cli_language(isolated_config):
+    from onomedit import i18n
+
+    previous = i18n.get_language()
+
+    def select(language):
+        cfg = config_mod.default_config()
+        cfg.language = language
+        config_mod.save_config(cfg)
+        i18n.set_language(language)
+
+    yield select
+    i18n.set_language(previous)
+
+
+@pytest.mark.parametrize("language", ["zh-CN", "en-US"])
+@pytest.mark.parametrize(
+    "argv, zh, en, preserved",
+    [
+        (["not-a-command"], "未知子命令", "invalid choice", "'not-a-command'"),
+        (["config", "set", "editor"], "缺少必填参数", "the following arguments are required", "value"),
+        (["rename", "--surprise=中文路径"], "无法识别的参数", "unrecognized arguments", "--surprise=中文路径"),
+        (["rename", "--bogus"], "无法识别的参数", "unrecognized arguments", "--bogus"),
+        (["rename", "--path-type", "中文路径"], "无效选项", "invalid choice", "'中文路径'"),
+        (["rename", "--d"], "选项不明确", "ambiguous option", "--d"),
+        (["rename", "--depth", "中文值"], "无效整数值", "invalid int value", "'中文值'"),
+        (["rename", "--timeout", "bad-float"], "无效数值", "invalid float value", "'bad-float'"),
+        (["rename", "--path-type"], "需要一个参数", "expected one argument", "--path-type"),
+        (["rename", "--exclude"], "至少需要一个参数", "expected at least one argument", "--exclude"),
+    ],
+)
+def test_parser_errors_follow_config_language(cli_language, capsys, language, argv, zh, en, preserved):
+    from onomedit.cli import main
+
+    cli_language(language)
+    with pytest.raises(SystemExit) as exc:
+        main(argv)
+    captured = capsys.readouterr()
+    assert exc.value.code == 2
+    assert captured.out == ""
+    assert captured.err.startswith("用法:" if language == "zh-CN" else "usage:")
+    assert ("错误:" if language == "zh-CN" else "error:") in captured.err
+    assert (zh if language == "zh-CN" else en) in captured.err
+    assert preserved in captured.err
+    if language == "zh-CN":
+        assert en not in captured.err
+
+
+@pytest.mark.parametrize("language", ["zh-CN", "en-US"])
+def test_parser_localization_preserves_invalid_completion_value(cli_language, capsys, language):
+    from onomedit.cli import main
+
+    cli_language(language)
+    raw_value = "invalid choice argument usage: error:"
+    with pytest.raises(SystemExit) as exc:
+        main(["completion", raw_value])
+
+    captured = capsys.readouterr()
+    assert exc.value.code == 2
+    assert raw_value in captured.err
+    if language == "zh-CN":
+        assert "错误:" in captured.err
+        assert "无效选项" in captured.err
+        assert "未知子命令" not in captured.err
+        assert "用法:" in captured.err
+    else:
+        assert "error:" in captured.err
+        assert "invalid choice" in captured.err
+
+
+@pytest.mark.parametrize(
+    "argv, expected_error",
+    [
+        (
+            ["bogus"],
+            "onomedit: 错误: 未知子命令: 'bogus'（可选: 'help', 'config', 'rename', 'restore', 'history', 'gui', 'version', 'completion'）",
+        ),
+        (
+            ["config", "bogus"],
+            "onomedit config: 错误: 参数 <操作>: 无效选项: 'bogus'（可选: 'set', 'set-editor', 'reset'）",
+        ),
+        (
+            ["completion", "bogus"],
+            "onomedit completion: 错误: 参数 shell: 无效选项: 'bogus'（可选: 'bash', 'zsh', 'pwsh', 'fish', 'psc'）",
+        ),
+    ],
+)
+def test_invalid_choice_messages_match_shared_chinese_format(
+    cli_language, capsys, argv, expected_error
+):
+    from onomedit.cli import main
+
+    cli_language("zh-CN")
+    with pytest.raises(SystemExit) as exc:
+        main(argv)
+
+    assert exc.value.code == 2
+    assert capsys.readouterr().err.splitlines()[-1] == expected_error
+
+
+@pytest.mark.parametrize("language", ["zh-CN", "en-US"])
+@pytest.mark.parametrize(
+    "raw_json, invalid_value, zh_message, en_message",
+    [
+        ('[{"scope":"unknown"}]', "unknown", "未知作用字段", "Unknown rule scope"),
+        ('[{"kind":"unknown"}]', "unknown", "未知规则种类", "Unknown rule kind"),
+        (
+            '[{"kind":"insert","insert_at":"middle"}]',
+            "middle",
+            "未知插入位置",
+            "Unknown insertion position",
+        ),
+    ],
+)
+def test_auto_rule_validation_errors_follow_language_and_keep_raw_json(
+    cli_language, capsys, language, raw_json, invalid_value, zh_message, en_message
+):
+    from onomedit.cli import main
+
+    cli_language(language)
+    assert main(["config", "set", "auto_rules", raw_json]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert raw_json in captured.err
+    assert invalid_value in captured.err
+    assert (zh_message if language == "zh-CN" else en_message) in captured.err
+    if language == "zh-CN":
+        assert en_message not in captured.err
+        expected_error = f"错误: auto_rules 包含无效规则: {zh_message}: {invalid_value}; 原始 JSON: {raw_json}\n"
+    else:
+        assert zh_message not in captured.err
+        expected_error = f"Error: auto_rules contains an invalid rule: {en_message}: {invalid_value}; original JSON: {raw_json}\n"
+    assert captured.err == expected_error
+
+
+@pytest.mark.parametrize("language", ["zh-CN", "en-US"])
+@pytest.mark.parametrize("topic", [None, "config", "rename", "restore", "history", "gui", "version", "completion"])
+def test_all_help_localizes_headings_and_examples(cli_language, capsys, language, topic):
+    from onomedit.cli import main
+
+    cli_language(language)
+    assert main(["help", *([topic] if topic else [])]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert captured.out.startswith("用法:" if language == "zh-CN" else "usage:")
+    assert ("示例:" if language == "zh-CN" else "Examples:") in captured.out
+    if language == "en-US":
+        assert not re.search(r"[\u4e00-\u9fff]", captured.out)
+    else:
+        assert "positional arguments:" not in captured.out
+        assert "options:" not in captured.out
+
+
+@pytest.mark.parametrize("language", ["zh-CN", "en-US"])
+def test_config_help_nested_epilogs_and_rename_help_preserve_information(cli_language, capsys, language):
+    from onomedit.cli import build_parser
+
+    cli_language(language)
+    commands = next(a for a in build_parser()._actions if isinstance(a, argparse._SubParsersAction)).choices
+    config_actions = next(a for a in commands["config"]._actions if isinstance(a, argparse._SubParsersAction)).choices
+    for parser in config_actions.values():
+        text = parser.format_help()
+        assert ("示例:" if language == "zh-CN" else "Examples:") in text
+        if language == "en-US":
+            assert not re.search(r"[\u4e00-\u9fff]", text)
+    text = " ".join(commands["rename"].format_help().split())
+    if language == "en-US":
+        for detail in ("mtime (modification time)", "ctime (creation time)", "repeatable", "exclude.*"):
+            assert detail in text
+
+
+@pytest.mark.parametrize("language", ["zh-CN", "en-US"])
+@pytest.mark.parametrize("argv", [[], ["gui"]])
+def test_gui_dependency_error_is_localized(cli_language, monkeypatch, capsys, language, argv):
+    from onomedit.cli import main
+
+    cli_language(language)
+    original_import = builtins.__import__
+
+    def missing_gui(name, *args, **kwargs):
+        if name == "onomedit.gui.app":
+            raise ImportError("原始系统错误 {not-a-template}")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", missing_gui)
+    assert main(argv) == 1
+    captured = capsys.readouterr()
+    assert "uv pip install ttkbootstrap" in captured.err
+    assert "原始系统错误 {not-a-template}" in captured.err
+    assert ("GUI 依赖" if language == "zh-CN" else "GUI dependency") in captured.err
+    if not argv:
+        assert ("启动 Onomedit" if language == "zh-CN" else "Starting the Onomedit") in captured.out
+    else:
+        assert captured.out == ""
+
+
+@pytest.mark.parametrize("language", ["zh-CN", "en-US"])
+def test_rename_log_failure_and_warning_keep_dynamic_text(cli_language, capsys, language):
+    from onomedit.cli import _print_rename_result
+
+    cli_language(language)
+    result = SimpleNamespace(success=[("old", "new")], failed=[], skipped=[], total=1,
+                             log_errors=["系统错误 {keep} 中文路径"], identity_warnings=["动态警告 {keep}"])
+    assert _print_rename_result(result) == 1
+    captured = capsys.readouterr()
+    assert ("日志写入失败，文件已移动:" if language == "zh-CN" else "Log write failed after files moved:") in captured.err
+    assert ("提示:" if language == "zh-CN" else "Tip:") in captured.err
+    assert "系统错误 {keep} 中文路径" in captured.err
+    assert "动态警告 {keep}" in captured.err
+
+
+@pytest.mark.parametrize("language", ["zh-CN", "en-US"])
+@pytest.mark.parametrize("key,value,zh,en", [
+    ("path_type", "中文值", "不受支持", "is not supported"),
+    ("sort_by", "中文值", "不受支持", "is not supported"),
+    ("language", "fr-FR", "不支持的语言", "unsupported language"),
+    ("subdirs_depth", "中文值", "整数值", "integer"),
+    ("editor_timeout", "中文值", "数值", "number"),
+    ("auto_rules", "not-json", "有效 JSON", "valid JSON"),
+])
+def test_config_validation_errors_are_localized(cli_language, capsys, language, key, value, zh, en):
+    from onomedit.cli import main
+
+    cli_language(language)
+    assert main(["config", "set", key, value]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert (zh if language == "zh-CN" else en) in captured.err
+    assert repr(value) in captured.err
+
+
+@pytest.mark.parametrize(
+    "language, editor_message, reset_message",
+    [
+        ("zh-CN", "编辑器已设置为: fake editor", "配置已重置为默认值"),
+        ("en-US", "Editor set to: fake editor", "Configuration reset to defaults"),
+    ],
+)
+def test_config_success_and_reset_feedback_is_localized(
+    cli_language, capsys, language, editor_message, reset_message
+):
+    from onomedit.cli import main
+
+    cli_language(language)
+    assert main(["config", "set", "path_type", "full"]) == 0
+    assert capsys.readouterr().out == 'path_type = "full"\n'
+    assert main(["config", "set-editor", "fake", "editor"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == editor_message + "\n"
+    assert captured.err == ""
+    assert main(["config", "reset"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == reset_message + "\n"
+    assert captured.err == ""
+
+
+@pytest.mark.parametrize("language", ["zh-CN", "en-US"])
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["config", "set", "path_type", "full"],
+        ["config", "set-editor", "editor"],
+        ["config", "reset"],
+    ],
+)
+def test_config_commands_report_save_failure_without_traceback(
+    cli_language, monkeypatch, capsys, language, argv
+):
+    from onomedit.cli import main
+
+    cli_language(language)
+    cfg = config_mod.default_config()
+    cfg.language = language
+    cfg.editor = "existing-editor"
+    config_mod.save_config(cfg)
+
+    def fail_save(_cfg):
+        raise OSError("disk unavailable")
+
+    monkeypatch.setattr(config_mod, "save_config", fail_save)
+    assert main(argv) == 1
+    captured = capsys.readouterr()
+    expected = "保存配置失败" if language == "zh-CN" else "Could not save configuration"
+    assert captured.err.startswith(f"错误: {expected}: " if language == "zh-CN" else f"Error: {expected}: ")
+    assert "disk unavailable" in captured.err
+    assert "Traceback" not in captured.err
+    assert captured.out == ""
+
+
+@pytest.mark.parametrize("language", ["zh-CN", "en-US"])
+def test_help_unknown_topic_is_usage_error(cli_language, capsys, language):
+    from onomedit.cli import main
+
+    cli_language(language)
+    assert main(["help", "中文未知命令"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "中文未知命令" in captured.err
+    assert ("未知子命令" if language == "zh-CN" else "Unknown command") in captured.err
+
+
+@pytest.mark.parametrize(
+    "language, expected",
+    [
+        ("zh-CN", "错误: 没有可处理的文件（路径不存在或剪贴板为空）"),
+        ("en-US", "Error: No files to process (paths do not exist or the clipboard is empty)"),
+    ],
+)
+def test_rename_missing_paths_uses_shared_fixed_message(cli_language, capsys, language, expected):
+    from onomedit.cli import main
+
+    cli_language(language)
+    assert main(["rename", "missing-file-for-i18n-test", "--no-editor", "--dry-run"]) == 1
+    captured = capsys.readouterr()
+    assert captured.err.strip() == expected
+    assert captured.out == ""
+
+
+@pytest.mark.parametrize(
+    "language, expected",
+    [
+        ("zh-CN", "应用排除规则后没有可处理的文件"),
+        ("en-US", "No files remain after applying exclusion rules"),
+    ],
+)
+def test_rename_excluded_paths_uses_shared_fixed_message(cli_language, capsys, language, expected, tmp_path):
+    from onomedit.cli import main
+
+    cli_language(language)
+    source = tmp_path / "excluded.txt"
+    source.touch()
+    assert main(["rename", str(source), "--exclude", "f", "--no-editor", "--dry-run"]) == 1
+    captured = capsys.readouterr()
+    assert expected in captured.err
+    assert captured.out == ""
+
+
+@pytest.mark.parametrize(
+    "language, expected",
+    [
+        ("zh-CN", "--absolute 仅适用于 full 路径类型"),
+        ("en-US", "--absolute requires the full path type"),
+    ],
+)
+def test_absolute_path_type_error_is_localized_and_preserves_option(cli_language, capsys, language, expected):
+    from onomedit.cli import main
+
+    cli_language(language)
+    assert main(["rename", "file.txt", "--absolute", "--path-type", "name"]) == 2
+    captured = capsys.readouterr()
+    assert expected in captured.err
+    assert "--absolute" in captured.err
+    assert captured.out == ""
+
+
+@pytest.mark.parametrize(
+    "language, expected",
+    [
+        ("zh-CN", "临时文件行数 1 与文件数 2 不一致，已中止（防止错位改名）"),
+        ("en-US", "The edit file has 1 lines for 2 files; operation cancelled to prevent mismatched renames"),
+    ],
+)
+def test_edit_file_line_count_error_matches_shared_message(
+    cli_language, capsys, language, expected, tmp_path, fake_editor
+):
+    from onomedit.cli import main
+
+    cli_language(language)
+    cfg = config_mod.default_config()
+    cfg.language = language
+    cfg.editor = fake_editor("truncate", "1")
+    config_mod.save_config(cfg)
+    paths = [tmp_path / "first.txt", tmp_path / "second.txt"]
+    for path in paths:
+        path.write_text("content", encoding="utf-8")
+    assert main(["rename", *(str(path) for path in paths)]) == 1
+    captured = capsys.readouterr()
+    assert expected in captured.err
+    assert ("已写入临时文件:" if language == "zh-CN" else "Edit file created:") in captured.out
+
+
+@pytest.mark.parametrize(
+    "language, title, target_label",
+    [
+        ("zh-CN", "检测到目标重名，已中止（未执行任何重命名）:", "  目标:"),
+        ("en-US", "Duplicate targets detected; operation cancelled before any rename:", "  Target:"),
+    ],
+)
+def test_duplicate_target_error_matches_shared_message(
+    cli_language, capsys, language, title, target_label, tmp_path, fake_editor
+):
+    from onomedit.cli import main
+    from onomedit.core.rules import Rule
+
+    cli_language(language)
+    cfg = config_mod.default_config()
+    cfg.language = language
+    cfg.auto_rules = [Rule(scope="stem", kind="regex", find=".*", replace="same")]
+    config_mod.save_config(cfg)
+    paths = [tmp_path / "first.txt", tmp_path / "second.txt"]
+    for path in paths:
+        path.write_text("content", encoding="utf-8")
+    assert main(["rename", *(str(path) for path in paths), "--no-editor"]) == 1
+    captured = capsys.readouterr()
+    assert title in captured.err
+    assert target_label in captured.err
+    assert str(paths[0]) in captured.err
+    assert captured.out == ""
+
+
+@pytest.mark.parametrize(
+    "language, expected",
+    [
+        ("zh-CN", "需要布尔值（true/false/1/0）: 'bad'"),
+        ("en-US", "expected a boolean (true/false/1/0): 'bad'"),
+    ],
+)
+def test_boolean_config_error_uses_shared_fixed_message(cli_language, capsys, language, expected):
+    from onomedit.cli import main
+
+    cli_language(language)
+    assert main(["config", "set", "exclude.hidden", "bad"]) == 1
+    captured = capsys.readouterr()
+    assert expected in captured.err
+    assert captured.out == ""
+
+
+@pytest.mark.parametrize("language, expected", [("zh-CN", "（空）"), ("en-US", "(empty)")])
+def test_empty_history_and_version_output_follow_language(cli_language, capsys, language, expected):
+    from onomedit.cli import main
+
+    cli_language(language)
+    assert main(["history"]) == 0
+    assert capsys.readouterr().out == expected + "\n"
+    assert main(["version"]) == 0
+    assert capsys.readouterr().out.startswith("onomedit ")
 
 
 def test_rename_exclude_parses_multi_tags():
@@ -869,8 +1311,9 @@ def test_restore_partial_rejects_modified_record_before_moving(
 def test_restore_partial_missing_editor_cleans_up_temp_file(
     tmp_path, isolated_config, monkeypatch, capsys
 ):
-    import onomedit.cli as cli_mod
     import tempfile
+
+    import onomedit.cli as cli_mod
 
     _restore_entry(tmp_path, 0)
     cfg = config_mod.default_config()
@@ -896,8 +1339,9 @@ def test_restore_partial_missing_editor_cleans_up_temp_file(
 def test_restore_partial_editor_error_cleans_up_temp_file(
     tmp_path, isolated_config, monkeypatch, fake_editor
 ):
-    import onomedit.cli as cli_mod
     import tempfile
+
+    import onomedit.cli as cli_mod
 
     _restore_entry(tmp_path, 0)
     cfg = config_mod.default_config()
@@ -930,8 +1374,9 @@ def test_restore_partial_editor_error_cleans_up_temp_file(
 def test_restore_partial_rejects_malformed_rows_and_cleans_up(
     tmp_path, isolated_config, monkeypatch, fake_editor, capsys, edited_lines
 ):
-    import onomedit.cli as cli_mod
     import tempfile
+
+    import onomedit.cli as cli_mod
 
     _restore_entry(tmp_path, 0)
     cfg = config_mod.default_config()

@@ -266,7 +266,7 @@ def migrate(cfg: Config) -> Config:
     return cfg
 
 
-def _coerce(raw: str, current) -> object:
+def _coerce(raw: str, current, dotted_path: str = "") -> object:
     """按目标字段当前值类型推断输入。"""
     if isinstance(current, bool):
         low = raw.strip().lower()
@@ -274,30 +274,50 @@ def _coerce(raw: str, current) -> object:
             return True
         if low in ("false", "0", "no", "off"):
             return False
-        raise ValueError(tr("需要布尔值（true/false/1/0）"))
+        raise ValueError(
+            tr("需要布尔值（true/false/1/0）: {value!r}", value=raw)
+        )
     if isinstance(current, int):
-        return int(raw.strip())
+        try:
+            return int(raw.strip())
+        except ValueError as exc:
+            raise ValueError(
+                tr("配置项 {key} 需要整数值: {value!r}", key=dotted_path, value=raw)
+            ) from exc
     if isinstance(current, float):
-        return float(raw.strip())
+        try:
+            return float(raw.strip())
+        except ValueError as exc:
+            raise ValueError(
+                tr("配置项 {key} 需要数值: {value!r}", key=dotted_path, value=raw)
+            ) from exc
     if isinstance(current, (list, dict)):
-        return json.loads(raw)
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                tr("配置项 {key} 需要有效 JSON: {value!r}", key=dotted_path, value=raw)
+            ) from exc
     return raw
 
 
 def validate_config_value(dotted_path: str, value: object) -> None:
     """Validate semantic constraints for values being updated by the user."""
     if dotted_path == "path_type" and value not in PATH_TYPES:
-        raise ValueError(
-            f"path_type {value!r} is not supported; choose from: {', '.join(PATH_TYPES)}"
-        )
+        raise ValueError(tr(
+            "path_type {value!r} 不受支持；可选值: {choices}",
+            value=value,
+            choices=", ".join(PATH_TYPES),
+        ))
     if dotted_path == "sort_by":
         from onomedit.core.collection import SORT_BY_CHOICES
 
         if value not in SORT_BY_CHOICES:
-            raise ValueError(
-                f"sort_by {value!r} is not supported; choose from: "
-                f"{', '.join(SORT_BY_CHOICES)}"
-            )
+            raise ValueError(tr(
+                "sort_by {value!r} 不受支持；可选值: {choices}",
+                value=value,
+                choices=", ".join(SORT_BY_CHOICES),
+            ))
     if dotted_path == "subdirs_depth" and (
         isinstance(value, bool) or not isinstance(value, int) or value < 0
     ):
@@ -347,19 +367,31 @@ def set_value(cfg: Config, dotted_path: str, raw: str) -> str:
         )
     except (AttributeError, KeyError):
         raise KeyError(dotted_path) from None
-    value = _coerce(raw, current)
+    value = _coerce(raw, current, dotted_path)
     if dotted_path == "language":
         normalized = normalize_language(str(value))
         accepted = {"zh", "zh-cn", "zh-hans", "en", "en-us"}
         if str(value).strip().replace("_", "-").lower() not in accepted:
             raise ValueError(
-                f"unsupported language {value!r}; choose from: "
-                f"{', '.join(SUPPORTED_LANGUAGES)}"
+                tr(
+                    "不支持的语言 {value!r}；可选值: {choices}",
+                    value=value,
+                    choices=", ".join(SUPPORTED_LANGUAGES),
+                )
             )
         value = normalized
     # auto_rules 走规则反序列化
     if dotted_path == "auto_rules" and isinstance(value, list):
-        value = [rule_from_dict(item) for item in value]
+        try:
+            value = [rule_from_dict(item) for item in value]
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                tr(
+                    "auto_rules 包含无效规则: {error}; 原始 JSON: {raw_json}",
+                    error=exc,
+                    raw_json=raw,
+                )
+            ) from exc
     validate_config_value(dotted_path, value)
     if isinstance(obj, (Config, ExcludeOptions, PreviewOptions, SafetyOptions)):
         setattr(obj, parts[-1], value)

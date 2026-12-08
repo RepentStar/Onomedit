@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass
 
 from onomedit.core.pathitem import PATH_TYPES
+from onomedit.i18n import tr
 from onomedit.utils import transforms
 
 KIND_REPLACE = "replace"  # 普通（区分大小写）
@@ -44,11 +45,11 @@ class Rule:
 
     def __post_init__(self) -> None:
         if self.scope not in PATH_TYPES:
-            raise ValueError(f"未知作用字段: {self.scope}")
+            raise ValueError(tr("未知作用字段: {value}", value=self.scope))
         if self.kind not in RULE_KINDS:
-            raise ValueError(f"未知规则种类: {self.kind}")
+            raise ValueError(tr("未知规则种类: {value}", value=self.kind))
         if self.insert_at not in (INSERT_START, INSERT_END):
-            raise ValueError(f"未知插入位置: {self.insert_at}")
+            raise ValueError(tr("未知插入位置: {value}", value=self.insert_at))
 
 
 def apply_rule(value: str, rule: Rule) -> str:

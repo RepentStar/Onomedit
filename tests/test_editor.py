@@ -13,6 +13,7 @@ from conftest import fake_editor_cmd
 
 from onomedit.core import editor, tempfile_mgr
 from onomedit.core.editor import EditorTimeoutError
+from onomedit.i18n import get_language, set_language
 
 
 def _write(tmp_path, name="names.txt", content="line1\n"):
@@ -106,6 +107,35 @@ def test_editor_not_found(tmp_path):
     sig = tempfile_mgr.signature(p)
     with pytest.raises(editor.EditorError):
         editor.launch_and_wait("definitely_not_a_real_editor_xyz", p, sig, timeout=0.5)
+
+
+@pytest.mark.parametrize(
+    "language, expected",
+    [
+        (
+            "zh-CN",
+            "找不到可执行文件: C:\\工具\\missing-editor.exe，请检查 PATH 或配置编辑器完整路径",
+        ),
+        (
+            "en-US",
+            "Executable not found: C:\\工具\\missing-editor.exe; check PATH or configure the full editor path",
+        ),
+    ],
+)
+def test_windows_missing_editor_message_localizes_and_preserves_executable(
+    monkeypatch, language, expected
+):
+    previous = get_language()
+    set_language(language)
+    monkeypatch.setattr(editor.os, "name", "nt")
+    monkeypatch.setattr(editor.shutil, "which", lambda _name: None)
+    try:
+        with pytest.raises(editor.EditorError) as exc:
+            editor._resolve_command([r"C:\工具\missing-editor.exe"])
+    finally:
+        set_language(previous)
+
+    assert str(exc.value) == expected
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows 专属：.cmd 批处理启动")
