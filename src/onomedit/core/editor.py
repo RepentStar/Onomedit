@@ -3,10 +3,10 @@
 - 单实例型（记事本等）：进程退出即编辑结束。
 - 启动器/多实例型（VSCode、已运行的 Notepad++ 等）：启动器把文件交给已有实例后立即退出，
   进程退出不代表编辑结束，须轮询等待文件被保存。
-- 终端型（vim 等）：同单实例型。
+- 终端型（vim/nvim）：始终等待其前台进程退出。
 
-默认等进程退出；进程快速退出且文件未改 → 判定为启动器型，改为轮询等待保存。
-显式"多标签"配置时不依赖进程退出，直接轮询等待保存。"""
+默认等进程退出；未知编辑器快速退出且文件未改 → 判定为启动器型，改为轮询等待保存。
+显式"多标签"配置时不依赖进程退出，直接轮询等待保存（vim/nvim 除外）。"""
 
 from __future__ import annotations
 
@@ -79,6 +79,12 @@ def _resolve_command(args: list[str]) -> tuple[str, bool]:
     return exe, exe.lower().endswith((".cmd", ".bat"))
 
 
+def _is_foreground_process_editor(executable: str) -> bool:
+    """Whether the resolved executable is Vim/Neovim, which owns the foreground session."""
+    name = os.path.splitext(os.path.basename(executable))[0].lower()
+    return name in {"vim", "nvim"}
+
+
 def launch_and_wait(
     editor_cmd: str,
     temp_path,
@@ -119,7 +125,8 @@ def launch_and_wait(
     status = on_status or (lambda msg: None)
     message = tr("等待编辑器超时（{timeout}s），已中止", timeout=f"{timeout:g}")
 
-    if multi_tab:
+    foreground_process_editor = _is_foreground_process_editor(exe)
+    if not foreground_process_editor and multi_tab:
         # 多标签型：不依赖进程退出，直接轮询等保存
         status(tr("编辑器已启动（多标签模式），等待文件保存…"))
         _poll_save(temp_path, sig, deadline, status)
@@ -134,7 +141,11 @@ def launch_and_wait(
             _check_deadline(deadline, status, message)
             changed = tempfile_mgr.changed(sig, tempfile_mgr.signature(temp_path))
             _check_deadline(deadline, status, message)
-            if elapsed < QUICK_EXIT_SECONDS and not changed:
+            if (
+                not foreground_process_editor
+                and elapsed < QUICK_EXIT_SECONDS
+                and not changed
+            ):
                 # 快速退出且文件未修改 → 启动器型：轮询等待用户保存
                 status(tr("检测到启动器型编辑器，等待文件保存（超时后中止）…"))
                 _poll_save(temp_path, sig, deadline, status)

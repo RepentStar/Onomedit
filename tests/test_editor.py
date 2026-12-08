@@ -1,8 +1,11 @@
 """编辑器等待策略：单实例/启动器型/多标签/超时/命令解析。"""
 
 import os
+import shlex
+import sys
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -26,6 +29,76 @@ def test_split_command_plain():
 def test_split_command_empty_raises():
     with pytest.raises(editor.EditorError):
         editor.split_command("   ")
+
+
+@pytest.mark.parametrize(
+    "executable",
+    [
+        "nvim",
+        "nvim.exe",
+        "Nvim.EXE",
+        os.path.join("editors", "nvim"),
+        os.path.join("editors", "VIM.EXE"),
+        os.path.join("usr", "bin", "vim"),
+    ],
+)
+def test_vim_and_neovim_are_foreground_process_editors(executable):
+    assert editor._is_foreground_process_editor(executable)
+
+
+@pytest.mark.parametrize("executable", ["nano", "emacsclient", "code.exe"])
+def test_other_editors_are_not_foreground_process_editors(executable):
+    assert not editor._is_foreground_process_editor(executable)
+
+
+def _foreground_editor_cmd(tmp_path, *args):
+    wrapper = tmp_path / ("Nvim.CMD" if os.name == "nt" else "Nvim")
+    fakeditor = Path(__file__).with_name("fakeditor.py")
+    if os.name == "nt":
+        wrapper.write_text(
+            f'@echo off\r\n"{sys.executable}" "{fakeditor}" %*\r\n',
+            encoding="utf-8",
+        )
+    else:
+        wrapper.write_text(
+            f"#!/bin/sh\nexec {shlex.quote(sys.executable)} "
+            f"{shlex.quote(str(fakeditor))} \"$@\"\n",
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+    return " ".join([shlex.quote(str(wrapper)), *map(shlex.quote, args)])
+
+
+@pytest.mark.parametrize("multi_tab", [False, True])
+def test_neovim_quick_exit_without_changes_returns_on_process_exit(
+    tmp_path, multi_tab
+):
+    p = _write(tmp_path)
+    sig = tempfile_mgr.signature(p)
+
+    editor.launch_and_wait(
+        _foreground_editor_cmd(tmp_path, "exit"),
+        p,
+        sig,
+        multi_tab=multi_tab,
+        timeout=1.5,
+    )
+
+    assert p.read_text(encoding="utf-8") == "line1\n"
+
+
+def test_neovim_quick_exit_after_change_preserves_edited_plan(tmp_path):
+    p = _write(tmp_path)
+    sig = tempfile_mgr.signature(p)
+
+    editor.launch_and_wait(
+        _foreground_editor_cmd(tmp_path, "set", "1", "edited"),
+        p,
+        sig,
+        timeout=1.5,
+    )
+
+    assert p.read_text(encoding="utf-8") == "edited\n"
 
 
 def test_editor_not_found(tmp_path):
