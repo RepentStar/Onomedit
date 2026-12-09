@@ -76,6 +76,9 @@ class MainWindow:
         ttk.Button(btns, text=tr("恢复上次"), command=self._restore_last).pack(
             side="right", padx=2
         )
+        ttk.Button(btns, text=tr("清除历史"), command=self._clear_history).pack(
+            side="right", padx=2
+        )
 
         opts = ttk.Frame(main)
         opts.pack(fill="x", pady=4)
@@ -375,6 +378,24 @@ class MainWindow:
             messagebox.showerror(
                 tr("恢复操作详情"), "\n".join([summary, *details]), parent=self.root
             )
+
+    def _clear_history(self) -> None:
+        """Confirm and clear rename history and its restore state."""
+        if not messagebox.askyesno(
+            tr("清除历史"),
+            tr("确认清空历史记录及撤销数据？此操作无法撤销。"),
+            parent=self.root,
+        ):
+            self._status.configure(text=tr("已取消清空历史"))
+            return
+
+        try:
+            RenameLogger(config_mod.log_dir()).clear_history()
+        except OSError as exc:
+            self._status.configure(text=tr("出错: {error}", error=exc))
+            messagebox.showerror(tr("清除历史失败"), str(exc), parent=self.root)
+            return
+        self._status.configure(text=tr("历史记录已清空"))
 
     def _open_settings(self) -> None:
         SettingsWindow(self.root, on_save=self._apply_settings)
