@@ -61,6 +61,7 @@ def test_every_shell_completes_history_clear_in_the_right_context(shell):
         assert 'if [ "${COMP_WORDS[2]}" = "clear" ]; then' in script
     elif shell == "zsh":
         assert "'clear[清空历史]'" in script
+        assert "if (( CURRENT == 4 )); then" in script
         assert "'--yes[跳过清空确认]'" in script
         assert "'--all[查看全部历史]'" in script
     elif shell == "pwsh":
@@ -353,3 +354,10 @@ def test_zsh_language_candidates_match_the_language_value_token_only():
     assert language_candidates(["onomedit", "config", "set", "path_type", "en"], 5) == []
     assert language_candidates(["onomedit", "config", "language", "set", "en"], 5) == []
     assert language_candidates(["onomedit", "config", "set", "language"], 4) == []
+
+
+def test_zsh_history_clear_candidate_uses_current_word_position():
+    script = completion.completion_for("zsh")
+    history_case = script.split("        history)\n", 1)[1].split("        config)", 1)[0]
+    assert "if (( CURRENT == 4 )); then" in history_case
+    assert "_arguments -s 'clear[清空历史]' '--all[查看全部历史]'" in history_case

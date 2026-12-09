@@ -759,7 +759,7 @@ def _cmd_history(args) -> int:
 
 def _cmd_history_clear(args) -> int:
     if not args.yes:
-        print(tr("确认清空历史? [y/N] "), end="", flush=True)
+        print(tr("将清除当前及轮转历史日志、错误日志、身份侧车和撤销/恢复数据。确认继续? [y/N] "), end="", flush=True)
         try:
             response = input()
         except EOFError:

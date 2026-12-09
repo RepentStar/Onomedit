@@ -226,7 +226,7 @@ _EN_US = {
     "（dry-run 预览，共 {count} 项，未执行）": "(dry-run preview: {count} items; not applied)",
     "重命名完成: 成功 {success} / 失败 {failed} / 无变化 {skipped} / 总计 {total}": "Rename complete: {success} succeeded / {failed} failed / {skipped} unchanged / {total} total",
     "没有可恢复的记录": "Nothing to restore",
-    "确认清空历史? [y/N] ": "Clear history? [y/N] ",
+    "将清除当前及轮转历史日志、错误日志、身份侧车和撤销/恢复数据。确认继续? [y/N] ": "This clears current and rotated history logs, error logs, the identity sidecar, and undo/restore data. Continue? [y/N] ",
     "已取消清空历史": "History clear cancelled",
     "历史记录已清空": "History cleared",
     "撤销状态缺少当前会话": "The undo state is missing the current session",

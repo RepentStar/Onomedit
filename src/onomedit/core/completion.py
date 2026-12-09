@@ -351,7 +351,7 @@ _onomedit() {{
             _arguments -s '--all[恢复全部历史]' '--partial[编辑器筛选日志行]' '--yes[跳过恢复确认]'
             ;;
         history)
-            if (( CURRENT == 3 )); then
+            if (( CURRENT == 4 )); then
                 _arguments -s 'clear[{tr("清空历史")}]' '--all[{tr("查看全部历史")}]'
             elif [[ "$words[3]" == clear ]]; then
                 _arguments -s '--yes[{tr("跳过清空确认")}]'

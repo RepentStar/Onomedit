@@ -459,8 +459,8 @@ def test_empty_history_and_version_output_follow_language(cli_language, capsys, 
 @pytest.mark.parametrize(
     "language, prompt, cancelled, success",
     [
-        ("zh-CN", "确认清空历史? [y/N] ", "已取消清空历史", "历史记录已清空"),
-        ("en-US", "Clear history? [y/N] ", "History clear cancelled", "History cleared"),
+        ("zh-CN", "将清除当前及轮转历史日志、错误日志、身份侧车和撤销/恢复数据。确认继续? [y/N] ", "已取消清空历史", "历史记录已清空"),
+        ("en-US", "This clears current and rotated history logs, error logs, the identity sidecar, and undo/restore data. Continue? [y/N] ", "History clear cancelled", "History cleared"),
     ],
 )
 @pytest.mark.parametrize("response", ["n", "", "yep", "no"])
@@ -479,8 +479,8 @@ def test_history_clear_cancels_unless_yes_response(
 
 @pytest.mark.parametrize(
     "language, prompt, success",
-    [("zh-CN", "确认清空历史? [y/N] ", "历史记录已清空"),
-     ("en-US", "Clear history? [y/N] ", "History cleared")],
+    [("zh-CN", "将清除当前及轮转历史日志、错误日志、身份侧车和撤销/恢复数据。确认继续? [y/N] ", "历史记录已清空"),
+     ("en-US", "This clears current and rotated history logs, error logs, the identity sidecar, and undo/restore data. Continue? [y/N] ", "History cleared")],
 )
 def test_history_clear_accepts_yes(cli_language, monkeypatch, capsys, language, prompt, success):
     from onomedit.cli import main
@@ -514,7 +514,7 @@ def test_history_clear_reports_logger_failure(cli_language, monkeypatch, capsys,
     assert main(args) == 1
     captured = capsys.readouterr()
     assert captured.err == "Error: disk full\n"
-    assert captured.out == ("Clear history? [y/N] " if len(args) == 2 else "")
+    assert captured.out == ("This clears current and rotated history logs, error logs, the identity sidecar, and undo/restore data. Continue? [y/N] " if len(args) == 2 else "")
 
 
 def test_history_clear_eof_cancels(cli_language, monkeypatch, capsys):
@@ -523,7 +523,7 @@ def test_history_clear_eof_cancels(cli_language, monkeypatch, capsys):
     cli_language("zh-CN")
     monkeypatch.setattr("builtins.input", lambda: (_ for _ in ()).throw(EOFError()))
     assert main(["history", "clear"]) == 0
-    assert capsys.readouterr().out == "确认清空历史? [y/N] 已取消清空历史\n"
+    assert capsys.readouterr().out == "将清除当前及轮转历史日志、错误日志、身份侧车和撤销/恢复数据。确认继续? [y/N] 已取消清空历史\n"
 
 
 def test_history_without_clear_retains_last_and_all_behavior(cli_language, isolated_config, capsys):
