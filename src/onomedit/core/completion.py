@@ -234,7 +234,16 @@ def _gen_bash() -> str:
     # 每个子命令的选项（含值型）与取值补全，写进 case 分支。
     rename_case = _bash_case("rename", _BOOL_FLAGS["rename"], _VALUE_FLAGS["rename"])
     restore_case = _bash_case("restore", _BOOL_FLAGS["restore"], [])
-    history_case = _bash_case("history", _BOOL_FLAGS["history"], [])
+    history_case = '''        history)
+            if [ "$COMP_CWORD" -eq 2 ]; then
+                comps="clear --all"
+            elif [ "${COMP_WORDS[2]}" = "clear" ]; then
+                comps="--yes"
+            else
+                comps=""
+            fi
+            ;;
+'''
     config_case = f"""\
         config)
             if [ "$COMP_CWORD" -eq 2 ]; then
@@ -342,7 +351,11 @@ _onomedit() {{
             _arguments -s '--all[恢复全部历史]' '--partial[编辑器筛选日志行]' '--yes[跳过恢复确认]'
             ;;
         history)
-            _arguments -s '--all[查看全部历史]'
+            if (( CURRENT == 3 )); then
+                _arguments -s 'clear[{tr("清空历史")}]' '--all[{tr("查看全部历史")}]'
+            elif [[ "$words[3]" == clear ]]; then
+                _arguments -s '--yes[{tr("跳过清空确认")}]'
+            fi
             ;;
         config)
             if (( CURRENT == 5 )) && [[ "$words[3]" == set && "$words[4]" == language ]]; then
@@ -451,7 +464,13 @@ def _pwsh_main_body(words: str) -> str:
                 '--timeout','--depth','--sort-by','--exclude','--path-type'
         }}
         'restore' {{ $candidates = '--all','--partial','--yes' }}
-        'history' {{ $candidates = '--all' }}
+        'history' {{
+            if ($tokens.Count -gt 2 -and $tokens[2] -eq 'clear') {{
+                $candidates = '--yes'
+            }} else {{
+                $candidates = 'clear','--all'
+            }}
+        }}
         'config'  {{
             if ($tokens.Count -eq 2 -or ($tokens.Count -eq 3 -and $wordToComplete -ne '' -and $tokens[2] -eq $wordToComplete)) {{
                 $candidates = 'set','set-editor','reset'
@@ -496,7 +515,9 @@ def _gen_fish() -> str:
         f"complete -c onomedit -f -n '__fish_seen_subcommand_from rename' -s r -d '{tr(_FLAG_TIPS['-r'])}'"
     )
     lines.extend(_fish_sub("restore", ["--all", "--partial", "--yes"], {}))
-    lines.extend(_fish_sub("history", ["--all"], {}))
+    lines.append(f"complete -c onomedit -f -n '__fish_seen_subcommand_from history; and not __fish_seen_subcommand_from clear; and __fish_is_nth_token 3' -a 'clear' -d '{tr('清空历史')}'")
+    lines.append(f"complete -c onomedit -f -n '__fish_seen_subcommand_from history; and not __fish_seen_subcommand_from clear' -l all -d '{tr('查看全部历史')}'")
+    lines.append(f"complete -c onomedit -f -n '__fish_seen_subcommand_from history; and __fish_seen_subcommand_from clear' -l yes -d '{tr('跳过清空确认')}'")
     lines.extend(_fish_sub("config", [], {}))
     lines.append(
         "complete -c onomedit -f -n '__fish_seen_subcommand_from config; and __fish_is_nth_token 3' -a 'set set-editor reset'"
@@ -561,6 +582,10 @@ def _gen_psc() -> str:
     rename_opts = "\n".join(
         _ps_item(f, tr(_FLAG_TIPS[f]))
         for f in _BOOL_FLAGS["rename"] + _VALUE_FLAGS["rename"]
+    )
+    history_clear_opts = (
+        _ps_item("clear", tr("清空历史")),
+        _ps_item("--all", tr("查看全部历史")),
     )
     value = "\n".join(_ps_value_block(f) for f in _VALUE_TIPS)
     shells = "\n".join(
@@ -634,7 +659,15 @@ Register-ArgumentCompleter -CommandName onomedit, onomedit.exe -ScriptBlock {{
         ''           {{ $candidates = $commands }}
         'rename'     {{ $candidates = $renameOpts }}
         'restore'    {{ $candidates = @(@{{ name='--all'; tip='恢复全部历史' }}, @{{ name='--partial'; tip='用编辑器筛选日志行' }}, @{{ name='--yes'; tip='跳过恢复确认' }}) }}
-        'history'    {{ $candidates = @(@{{ name='--all'; tip='查看全部历史' }}) }}
+        'history'    {{
+            if ($tokens.Count -gt 2 -and $tokens[2] -eq 'clear') {{
+                $candidates = @(@{{ name='--yes'; tip='{tr("跳过清空确认")}' }})
+            }} else {{
+                $candidates = @(
+{chr(10).join(history_clear_opts)}
+                )
+            }}
+        }}
         'config'     {{
             if ($tokens.Count -eq 2 -or ($tokens.Count -eq 3 -and $wordToComplete -ne '' -and $tokens[2] -eq $wordToComplete)) {{
                 $candidates = @(@{{ name='set'; tip='设置配置项' }}, @{{ name='set-editor'; tip='设置编辑器' }}, @{{ name='reset'; tip='重置默认配置' }})

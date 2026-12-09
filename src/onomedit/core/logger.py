@@ -53,6 +53,25 @@ class RenameLogger:
     def operation_lock(self):
         return self.undo.lock()
 
+    def clear_history(self) -> None:
+        """Remove history and undo files while holding the operation lock."""
+        with self.operation_lock():
+            for name in (
+                "last.log",
+                "history.log",
+                *(f"history.{index}.log" for index in range(1, ROTATE_KEEP + 1)),
+                "error.log",
+                "identity.jsonl",
+                "undo.json",
+            ):
+                path = self.log_dir / name
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass
+                except OSError as exc:
+                    raise OSError(exc.errno, f"{path}: {exc.strerror}", str(path)) from exc
+
     def begin_session(self) -> None:
         """开始一次重命名会话：幂等归档旧会话并清空最近一次日志。"""
         with self.operation_lock():

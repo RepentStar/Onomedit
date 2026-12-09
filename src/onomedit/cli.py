@@ -361,15 +361,27 @@ def _register_restore_history_parsers(sub) -> None:
         "history",
         help=tr("查看重命名日志（最近一次）"),
         description=choose(
-            "显示重命名记录（旧路径<-->新路径）；--all 显示全部历史。",
-            "Show rename records (old path <--> new path); --all shows all history.",
+            "显示重命名记录（旧路径<-->新路径）；--all 显示全部历史；clear 清空历史。",
+            "Show rename records (old path <--> new path); --all shows all history; clear removes history.",
         ),
-        epilog=choose("示例:\n  onomedit history\n  onomedit history --all", "Examples:\n  onomedit history\n  onomedit history --all"),
+        epilog=choose(
+            "示例:\n  onomedit history\n  onomedit history --all\n  onomedit history clear\n  onomedit history clear --yes",
+            "Examples:\n  onomedit history\n  onomedit history --all\n  onomedit history clear\n  onomedit history clear --yes",
+        ),
         formatter_class=_LocalizedRawDescriptionHelpFormatter,
         add_help=False,
     )
     p_history.add_argument("--all", action="store_true", help=tr("查看全部历史"))
     p_history.set_defaults(handler=_cmd_history)
+    history_sub = p_history.add_subparsers(dest="history_action", metavar=tr("<操作>"))
+    p_clear = history_sub.add_parser(
+        "clear",
+        help=tr("清空历史"),
+        description=choose("清空重命名历史。", "Clear rename history."),
+        add_help=False,
+    )
+    p_clear.add_argument("--yes", action="store_true", help=tr("跳过清空确认"))
+    p_clear.set_defaults(handler=_cmd_history_clear)
 
 
 def _register_utility_parsers(sub) -> None:
@@ -742,6 +754,28 @@ def _cmd_history(args) -> int:
         return 0
     for old, new in pairs:
         print(f"{old}{SEPARATOR}{new}")
+    return 0
+
+
+def _cmd_history_clear(args) -> int:
+    if not args.yes:
+        print(tr("确认清空历史? [y/N] "), end="", flush=True)
+        try:
+            response = input()
+        except EOFError:
+            response = ""
+        except OSError as exc:
+            print(tr("错误: {error}", error=exc), file=sys.stderr)
+            return 1
+        if response.strip().lower() not in {"y", "yes"}:
+            print(tr("已取消清空历史"))
+            return 0
+    try:
+        RenameLogger(config_mod.log_dir()).clear_history()
+    except OSError as exc:
+        print(tr("错误: {error}", error=exc), file=sys.stderr)
+        return 1
+    print(tr("历史记录已清空"))
     return 0
 
 

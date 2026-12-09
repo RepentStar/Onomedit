@@ -53,6 +53,30 @@ def test_every_shell_completes_restore_yes(shell):
     assert ("-l yes" if shell == "fish" else "--yes") in script
 
 
+@pytest.mark.parametrize("shell", completion.supported_shells())
+def test_every_shell_completes_history_clear_in_the_right_context(shell):
+    script = completion.completion_for(shell)
+    if shell == "bash":
+        assert 'comps="clear --all"' in script and 'comps="--yes"' in script
+        assert 'if [ "${COMP_WORDS[2]}" = "clear" ]; then' in script
+    elif shell == "zsh":
+        assert "'clear[清空历史]'" in script
+        assert "'--yes[跳过清空确认]'" in script
+        assert "'--all[查看全部历史]'" in script
+    elif shell == "pwsh":
+        assert "'history' {" in script and "$tokens[2] -eq 'clear'" in script
+        assert "$candidates = 'clear','--all'" in script and "$candidates = '--yes'" in script
+    elif shell == "fish":
+        assert "__fish_seen_subcommand_from history; and not __fish_seen_subcommand_from clear; and __fish_is_nth_token 3" in script
+        assert "-a 'clear'" in script
+        assert "__fish_seen_subcommand_from history; and __fish_seen_subcommand_from clear" in script
+        assert "-l yes" in script
+    else:
+        assert "'history'" in script and "$tokens[2] -eq 'clear'" in script
+        assert "name='clear'" in script and "name='--yes'" in script
+        assert "name='--all'" in script
+
+
 def test_restore_yes_completion_tip_is_localized():
     from onomedit import i18n
 
@@ -197,6 +221,9 @@ def test_bash_config_completion_candidates_follow_token_position():
         (("onomedit", "config", "set", "language", "e"), "en-US"),
         (("onomedit", "config", "set", "path_type", "s"), ""),
         (("onomedit", "config", "set-editor", "s"), ""),
+        (("onomedit", "history", "c"), "clear"),
+        (("onomedit", "history", "--"), "--all"),
+        (("onomedit", "history", "clear", "--"), "--yes"),
     )
     script = completion.completion_for("bash")
     for tokens, expected in cases:

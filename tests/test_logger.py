@@ -91,6 +91,35 @@ def test_missing_files_no_error(logger):
     logger.record_error("x")  # 不崩
 
 
+def test_clear_history_removes_only_history_targets_and_preserves_lock_and_unrelated_files(logger):
+    targets = [
+        "last.log", "history.log", *(f"history.{i}.log" for i in range(1, 6)),
+        "error.log", "identity.jsonl", "undo.json",
+    ]
+    logger.log_dir.mkdir(exist_ok=True)
+    for name in [*targets, "operation.lock", "unrelated.txt"]:
+        (logger.log_dir / name).write_text("keep", encoding="utf-8")
+
+    logger.clear_history()
+
+    assert {path.name for path in logger.log_dir.iterdir()} == {"operation.lock", "unrelated.txt"}
+
+
+def test_clear_history_succeeds_when_targets_are_missing(logger):
+    logger.clear_history()
+    assert logger.log_dir.is_dir()
+    assert (logger.log_dir / "operation.lock").exists()
+
+
+def test_clear_history_reports_failing_target_path(logger):
+    logger.log_dir.mkdir(exist_ok=True)
+    blocked = logger.log_dir / "last.log"
+    blocked.mkdir()
+
+    with pytest.raises(OSError, match="last.log"):
+        logger.clear_history()
+
+
 def test_identity_matching_keeps_older_record_when_newer_identity_is_missing(
     logger, tmp_path
 ):

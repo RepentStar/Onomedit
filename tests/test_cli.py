@@ -456,6 +456,90 @@ def test_empty_history_and_version_output_follow_language(cli_language, capsys, 
     assert capsys.readouterr().out.startswith("onomedit ")
 
 
+@pytest.mark.parametrize(
+    "language, prompt, cancelled, success",
+    [
+        ("zh-CN", "确认清空历史? [y/N] ", "已取消清空历史", "历史记录已清空"),
+        ("en-US", "Clear history? [y/N] ", "History clear cancelled", "History cleared"),
+    ],
+)
+@pytest.mark.parametrize("response", ["n", "", "yep", "no"])
+def test_history_clear_cancels_unless_yes_response(
+    cli_language, monkeypatch, capsys, language, prompt, cancelled, success, response
+):
+    from onomedit.cli import main
+
+    cli_language(language)
+    monkeypatch.setattr("builtins.input", lambda: response)
+    assert main(["history", "clear"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == prompt + cancelled + "\n"
+    assert captured.err == ""
+
+
+@pytest.mark.parametrize(
+    "language, prompt, success",
+    [("zh-CN", "确认清空历史? [y/N] ", "历史记录已清空"),
+     ("en-US", "Clear history? [y/N] ", "History cleared")],
+)
+def test_history_clear_accepts_yes(cli_language, monkeypatch, capsys, language, prompt, success):
+    from onomedit.cli import main
+
+    cli_language(language)
+    monkeypatch.setattr("builtins.input", lambda: " YES ")
+    assert main(["history", "clear"]) == 0
+    assert capsys.readouterr().out == prompt + success + "\n"
+
+
+@pytest.mark.parametrize(
+    "language, success",
+    [("zh-CN", "历史记录已清空"), ("en-US", "History cleared")],
+)
+def test_history_clear_yes_skips_input(cli_language, monkeypatch, capsys, language, success):
+    from onomedit.cli import main
+
+    cli_language(language)
+    monkeypatch.setattr("builtins.input", lambda: pytest.fail("--yes must skip input"))
+    assert main(["history", "clear", "--yes"]) == 0
+    assert capsys.readouterr().out == success + "\n"
+
+
+@pytest.mark.parametrize("args", [["history", "clear"], ["history", "clear", "--yes"]])
+def test_history_clear_reports_logger_failure(cli_language, monkeypatch, capsys, args):
+    from onomedit.cli import main
+
+    cli_language("en-US")
+    monkeypatch.setattr("builtins.input", lambda: "y")
+    monkeypatch.setattr(RenameLogger, "clear_history", lambda self: (_ for _ in ()).throw(OSError("disk full")))
+    assert main(args) == 1
+    captured = capsys.readouterr()
+    assert captured.err == "Error: disk full\n"
+    assert captured.out == ("Clear history? [y/N] " if len(args) == 2 else "")
+
+
+def test_history_clear_eof_cancels(cli_language, monkeypatch, capsys):
+    from onomedit.cli import main
+
+    cli_language("zh-CN")
+    monkeypatch.setattr("builtins.input", lambda: (_ for _ in ()).throw(EOFError()))
+    assert main(["history", "clear"]) == 0
+    assert capsys.readouterr().out == "确认清空历史? [y/N] 已取消清空历史\n"
+
+
+def test_history_without_clear_retains_last_and_all_behavior(cli_language, isolated_config, capsys):
+    from onomedit.cli import main
+
+    cli_language("en-US")
+    log = RenameLogger(config_mod.log_dir())
+    log.log_dir.mkdir(parents=True, exist_ok=True)
+    log.last_path.write_text("latest<-->new-latest\n", encoding="utf-8")
+    log.history_path.write_text("older<-->new-older\n", encoding="utf-8")
+    assert main(["history"]) == 0
+    assert capsys.readouterr().out == "latest<-->new-latest\n"
+    assert main(["history", "--all"]) == 0
+    assert capsys.readouterr().out == "older<-->new-older\n"
+
+
 def test_rename_exclude_parses_multi_tags():
     args = build_parser().parse_args(
         ["rename", "a.txt", "--exclude", "f", "h", "--dry-run"]
