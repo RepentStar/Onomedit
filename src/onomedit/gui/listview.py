@@ -10,7 +10,13 @@ from tkinter import messagebox, ttk
 
 from onomedit.core import config as config_mod
 from onomedit.core.logger import RenameLogger
-from onomedit.core.pipeline import DuplicateTargetError, Renamer, diff_text, levenshtein
+from onomedit.core.pipeline import (
+    DuplicateTargetError,
+    PipelineError,
+    Renamer,
+    diff_text,
+    levenshtein,
+)
 from onomedit.i18n import set_language, tr
 
 
@@ -28,6 +34,10 @@ class ListWindow(tk.Toplevel):
         on_done=None,
         on_cancel=None,
         base: str = "",
+        *,
+        pipeline=None,
+        outcome=None,
+        dry_run: bool = False,
     ):
         super().__init__(master)
         self.geometry("900x560")
@@ -38,6 +48,9 @@ class ListWindow(tk.Toplevel):
         self.on_done = on_done
         self.on_cancel = on_cancel
         self.base = base  # 显示基准目录（空 = 显示完整路径）
+        self.pipeline = pipeline
+        self.outcome = outcome
+        self.dry_run = dry_run
         self._executed = False  # 是否已执行过（防止执行后关闭再触发取消提示）
         self._build()
         self.transient(master)
@@ -47,9 +60,22 @@ class ListWindow(tk.Toplevel):
         self.tree.selection_set(self.tree.get_children())
 
     def _build(self) -> None:
-        # 列按配置动态生成：差异/距离关闭时直接不显示该列
-        cols: list[str] = ["old", "new"]
-        headers: list[str] = [tr("原文件名"), tr("新文件名")]
+        # Template plans need extra context. Compact columns plus a horizontal
+        # scrollbar keep every field reachable without widening the existing window.
+        template_plan = getattr(self.outcome, "template_plan", None)
+        if template_plan:
+            cols = ["old", "template", "requested", "actual", "status"]
+            headers = [
+                tr("原文件名"),
+                tr("编辑后的模板"),
+                tr("请求目标"),
+                tr("实际目标"),
+                tr("状态"),
+            ]
+        else:
+            # 列按配置动态生成：差异/距离关闭时直接不显示该列
+            cols = ["old", "new"]
+            headers = [tr("原文件名"), tr("新文件名")]
         if self.cfg.preview.diff:
             cols.append("diff")
             headers.append(tr("差异"))
@@ -63,22 +89,51 @@ class ListWindow(tk.Toplevel):
         tree = self.tree
         for col, head in zip(cols, headers):
             tree.heading(col, text=head)
-            width = 120 if col in ("old", "new") else 260
+            if col in ("old", "new"):
+                width = 130
+            elif col == "status":
+                width = 120
+            else:
+                width = 240
+            if col in ("diff", "distance"):
+                width = 220
             tree.column(col, width=width, anchor="center")
 
         vsb = ttk.Scrollbar(self, orient="vertical", command=tree.yview)
-        tree.configure(yscrollcommand=vsb.set)
+        hsb = ttk.Scrollbar(self, orient="horizontal", command=tree.xview)
+        tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
         tree.pack(side="left", fill="both", expand=True)
         vsb.pack(side="left", fill="y")
+        hsb.pack(side="bottom", fill="x")
 
-        for i, (old, new) in enumerate(self.pairs):
-            d_old, d_new = self._display(old), self._display(new)
-            values: list = [d_old, d_new]
-            if self.cfg.preview.diff:
-                values.append(diff_text(d_old, d_new))
-            if self.cfg.preview.distance:
-                values.append(levenshtein(d_old, d_new))
-            tree.insert("", "end", iid=str(i), values=values)
+        if template_plan:
+            requested_targets = template_plan.requested_targets
+            for i, (old, _actual) in enumerate(self.pairs):
+                requested = requested_targets[i]
+                actual = template_plan.actual_targets[i]
+                values = [
+                    self._display(old),
+                    template_plan.editable_lines[i],
+                    self._display(requested) if requested != actual else "",
+                    self._display(actual),
+                    tr(template_plan.statuses[i]),
+                ]
+                if self.cfg.preview.diff:
+                    values.append(diff_text(self._display(old), self._display(actual)))
+                if self.cfg.preview.distance:
+                    values.append(
+                        levenshtein(self._display(old), self._display(actual))
+                    )
+                tree.insert("", "end", iid=str(i), values=values)
+        else:
+            for i, (old, new) in enumerate(self.pairs):
+                d_old, d_new = self._display(old), self._display(new)
+                values = [d_old, d_new]
+                if self.cfg.preview.diff:
+                    values.append(diff_text(d_old, d_new))
+                if self.cfg.preview.distance:
+                    values.append(levenshtein(d_old, d_new))
+                tree.insert("", "end", iid=str(i), values=values)
 
         btns = ttk.Frame(self)
         btns.pack(side="bottom", fill="x", pady=6)
@@ -88,7 +143,13 @@ class ListWindow(tk.Toplevel):
         ttk.Button(
             btns, text=tr("全不选"), command=lambda: self._select_all(False)
         ).pack(side="left", padx=4)
-        ttk.Button(btns, text=tr("执行重命名"), command=self._execute).pack(
+        self.execute_button = ttk.Button(
+            btns,
+            text=tr("执行重命名"),
+            command=self._execute,
+            state="disabled" if self.dry_run else "normal",
+        )
+        self.execute_button.pack(
             side="right", padx=4
         )
         ttk.Button(btns, text=tr("取消"), command=self._on_close).pack(
@@ -144,9 +205,27 @@ class ListWindow(tk.Toplevel):
             self.tree.selection_remove(*self.tree.get_children())
 
     def _execute(self) -> None:
+        if getattr(self, "dry_run", False):
+            self._status.configure(
+                text=tr("预览共 {count} 项（未执行）", count=len(self.pairs))
+            )
+            return
         indexes = self._selected()
         if not indexes:
             self._status.configure(text=tr("未勾选任何项目"))
+            return
+        pipeline = getattr(self, "pipeline", None)
+        outcome = getattr(self, "outcome", None)
+        if pipeline is not None and outcome is not None:
+            try:
+                result = pipeline.execute_plan(
+                    outcome, confirmed=True, selected_indexes=indexes
+                )
+            except (DuplicateTargetError, PipelineError, OSError, ValueError) as e:
+                self._status.configure(text=getattr(e, "summary", str(e)))
+                messagebox.showerror(tr("操作已中止"), str(e), parent=self)
+                return
+            self._finish_execution(result)
             return
         pairs = [self.pairs[i] for i in indexes]
         log = RenameLogger(config_mod.log_dir())
@@ -165,6 +244,9 @@ class ListWindow(tk.Toplevel):
             self._status.configure(text=summary)
             messagebox.showerror(tr("操作已中止"), summary, parent=self)
             return
+        self._finish_execution(result)
+
+    def _finish_execution(self, result) -> None:
         self._executed = True
         text = tr(
             "完成: 成功 {success} / 失败 {failed} / 无变化 {skipped}",

@@ -159,17 +159,17 @@ def test_editor_exit_without_change_noop(tmp_path, isolated_config):
     assert len(outcome.result.skipped) == 3  # 3 个文件都无变化
 
 
-def test_envvar_counter_continues_across_files(tmp_path, isolated_config):
+def test_template_counter_continues_across_files(tmp_path, isolated_config):
     """环境变量递增跨文件延续（历史教训 3）。"""
     paths = _make_files(tmp_path)
     cfg = _cfg(
         tmp_path,
         open_editor=False,
         auto_rules=[
-            Rule(scope="name", kind="regex", find=r"^.*$", replace="img_<n>1;3;1;.txt")
+            Rule(scope="name", kind="regex", find=r"^.*$", replace="img_${seq(width=3)}.txt")
         ],
     )
-    RenamePipeline(cfg).run_editor_mode(paths)
+    RenamePipeline(cfg, confirm_template=lambda plan, dry_run: True).run_editor_mode(paths)
     assert (tmp_path / "img_001.txt").exists()
     assert (tmp_path / "img_002.txt").exists()
     assert (tmp_path / "img_003.txt").exists()

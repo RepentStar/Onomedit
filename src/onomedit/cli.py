@@ -600,6 +600,7 @@ def _cmd_rename(args) -> int:
         on_status=lambda msg: print(msg, flush=True),
         recursive=args.recursive,
         absolute=args.absolute,
+        confirm_template=lambda plan, dry_run: _confirm_template_plan(plan, dry_run, from_pipe),
     )
 
     # 未提供路径且 stdin 来自管道时，把管道输出当作路径列表（优先于剪贴板）
@@ -621,6 +622,11 @@ def _cmd_rename(args) -> int:
         print(tr("错误: {error}", error=e), file=sys.stderr)
         return 1
 
+    if getattr(outcome, "template_detected", False):
+        if outcome.dry_run or outcome.result.total == 0:
+            return 0
+        return _print_rename_result(outcome.result)
+
     if outcome.dry_run:
         if outcome.preview is not None:
             for row in outcome.preview:
@@ -637,6 +643,34 @@ def _cmd_rename(args) -> int:
         return 0
 
     return _print_rename_result(outcome.result)
+
+
+def _confirm_template_plan(outcome, dry_run: bool, from_pipe: bool) -> bool:
+    plan = outcome.template_plan
+    print(tr("检测到占位符，已生成 dry-run 计划，尚未修改任何文件。"))
+    for (old, actual), edited, requested, status in zip(
+        plan.execution_pairs, plan.editable_lines, plan.requested_targets, plan.statuses
+    ):
+        print(f"{old}\n  {edited}\n  → {requested}")
+        if actual != requested:
+            print(f"  → {actual}")
+        print(f"  [{status}]")
+    if dry_run:
+        print(tr("（dry-run 预览，共 {count} 项，未执行）", count=len(plan.execution_pairs)))
+        return False
+    if from_pipe or not sys.stdin.isatty():
+        raise PipelineError(tr("模板执行需要交互终端确认；请使用 --dry-run 预览"))
+    print(tr("执行此计划？[y/N] "), end="", flush=True)
+    try:
+        response = input()
+    except EOFError:
+        response = ""
+    except OSError as exc:
+        raise PipelineError(str(exc)) from exc
+    if response.strip().lower() in {"y", "yes"}:
+        return True
+    print(tr("已取消重命名"))
+    return False
 
 
 def _cmd_restore(args) -> int:

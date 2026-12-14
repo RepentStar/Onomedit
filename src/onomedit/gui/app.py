@@ -258,8 +258,9 @@ class MainWindow:
                         lambda: self._status.configure(text=m)
                     ),
                 )
-                items, pairs = pipeline.prepare_plan(paths)
-                if not dry_run:
+                outcome = pipeline.plan_editor_mode(paths)
+                pairs = outcome.pairs
+                if not dry_run and not outcome.template_detected:
                     conflicts = find_duplicate_targets(pairs)
                     if conflicts:
                         raise DuplicateTargetError(conflicts)
@@ -270,6 +271,8 @@ class MainWindow:
                         base,
                         dry_run=dry_run,
                         skip_confirmation=cfg.skip_confirmation,
+                        pipeline=pipeline,
+                        outcome=outcome,
                     )
                 )
             except Exception as e:  # noqa: BLE001 - 流程错误统一提示并恢复可操作
@@ -294,15 +297,23 @@ class MainWindow:
         messagebox.showwarning(tr("目标重名，已中止"), str(exc), parent=self.root)
 
     def _show_list(
-        self, pairs, base: str, *, dry_run: bool, skip_confirmation: bool = False
+        self,
+        pairs,
+        base: str,
+        *,
+        dry_run: bool,
+        skip_confirmation: bool = False,
+        pipeline=None,
+        outcome=None,
     ) -> None:
         self._busy = False
         self.root.configure(cursor="")
+        template_batch = bool(outcome and outcome.template_detected)
         if dry_run:
             self._status.configure(
                 text=tr("预览共 {count} 项（未执行）", count=len(pairs))
             )
-        if not dry_run and skip_confirmation:
+        if not dry_run and skip_confirmation and not template_batch:
             # 跳过确认模式：编辑保存后直接执行
             log = RenameLogger(config_mod.log_dir())
             try:
@@ -331,6 +342,9 @@ class MainWindow:
             on_cancel=lambda: self._ui(
                 lambda: self._status.configure(text=tr("重命名确认已取消"))
             ),
+            pipeline=pipeline if template_batch else None,
+            outcome=outcome if template_batch else None,
+            dry_run=dry_run,
         )
 
     def _on_rename_done(self, result) -> None:

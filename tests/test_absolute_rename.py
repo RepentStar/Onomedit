@@ -204,10 +204,10 @@ def test_no_editor_rules_keep_collection_order_and_can_move(tmp_path, monkeypatc
     cfg.open_editor = False
     cfg.auto_rules = [
         Rule(scope="full", find=str(tmp_path), replace=str(dest)),
-        Rule(scope="stem", kind="insert", insert="<n>1;2;1;_"),
+        Rule(scope="stem", kind="insert", insert="${seq(width=2)}_"),
     ]
     monkeypatch.chdir(tmp_path)
-    outcome = RenamePipeline(cfg, absolute=True).run_editor_mode([b.name, a.name])
+    outcome = RenamePipeline(cfg, absolute=True, confirm_template=lambda plan, dry_run: True).run_editor_mode([b.name, a.name])
     assert outcome.result.success == [
         (str(b), str(dest / "01_b.txt")),
         (str(a), str(dest / "02_a.txt")),
@@ -339,7 +339,7 @@ def test_rule_must_keep_name_segments_or_produce_an_absolute_full_path(
 ):
     a = write(tmp_path / "a.txt", "A")
     if scope == "placeholder":
-        edit(a.with_name("<clip>.txt"))
+        edit("${clipboard()}")
     else:
         edit(a)
         cfg.auto_rules = [Rule(scope=scope, kind="insert", insert="elsewhere/")]
@@ -353,7 +353,7 @@ def test_rule_must_keep_name_segments_or_produce_an_absolute_full_path(
 @pytest.mark.skipif(os.name != "nt", reason="Windows name and ADS syntax")
 def test_placeholder_punctuation_is_cleaned_but_ads_is_rejected(tmp_path, cfg, edit):
     a = write(tmp_path / "a.txt", "A")
-    edit(a.with_name("<clip>.txt"))
+    edit(a.with_name("${clipboard()}.txt"))
     pipeline = RenamePipeline(cfg, absolute=True, clipboard_text="part:two")
     assert pipeline.run_editor_mode([str(a)], dry_run=True).pairs[-1][1] == str(
         a.with_name("part_two.txt")
@@ -367,7 +367,7 @@ def test_placeholder_punctuation_is_cleaned_but_ads_is_rejected(tmp_path, cfg, e
     with pytest.raises(PipelineError, match="备用数据流"):
         pipeline.run_editor_mode([str(a)], dry_run=True)
     cfg.auto_rules = []
-    edit(a.with_name("<clip>.txt"))
+    edit(a.with_name("${clipboard()}.txt"))
     pipeline.clipboard_text = "C:part"
     assert pipeline.run_editor_mode([str(a)], dry_run=True).pairs[-1][1] == str(
         a.with_name("C_part.txt")

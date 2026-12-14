@@ -71,6 +71,10 @@ def test_english_cli_catalog_covers_parser_and_core_error_templates():
         "缺少必填参数: {arguments}",
         "无法识别的参数",
         "未知子命令",
+        "检测到占位符，已生成 dry-run 计划，尚未修改任何文件。",
+        "执行此计划？[y/N] ",
+        "模板执行需要交互终端确认；请使用 --dry-run 预览",
+        "已取消重命名",
     )
     missing = [message for message in required_messages if message not in i18n._EN_US]
     assert not missing, f"English CLI catalog is missing: {missing}"

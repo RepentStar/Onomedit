@@ -128,7 +128,6 @@ class SettingsWindow(tk.Toplevel):
         row3.pack(fill="x", **pad)
         self._check("open_editor", tr("打开编辑器"), row3)
         self._check("apply_rules", tr("应用规则"), row3)
-        self._check("enable_envvars", tr("环境变量替换（<n> <d> 等）"), row3)
         self._check("enable_auto_rules", tr("自动替换规则"), row3)
         self._check(
             "skip_confirmation", tr("跳过重命名确认（编辑保存后直接执行）"), row3
