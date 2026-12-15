@@ -31,7 +31,7 @@ _VALUE_CHOICES: dict[str, list[str]] = {
 
 # 子命令 -> 布尔选项（无取值）。config 的子操作在 {config} 里单独处理。
 _BOOL_FLAGS: dict[str, list[str]] = {
-    "rename": ["--dry-run", "--no-editor", "--absolute", "--multi-tab", "--reverse", "-r", "--recursive"],
+    "rename": ["--dry-run", "--no-editor", "--no-gitignore", "--absolute", "--multi-tab", "--reverse", "-r", "--recursive"],
     "restore": ["--all", "--partial", "--yes"],
     "history": ["--all"],
 }
@@ -122,6 +122,15 @@ _SUPPORTED_SHELLS = ("bash", "zsh", "pwsh", "fish", "psc")
 
 def supported_shells() -> tuple[str, ...]:
     return _SUPPORTED_SHELLS
+
+
+def _flag_tip(flag: str) -> str:
+    if flag == "--no-gitignore":
+        return choose(
+            "本次不按 Git 忽略规则过滤路径",
+            "Disable Git ignore filtering for this run",
+        )
+    return tr(_FLAG_TIPS.get(flag, flag))
 
 
 def completion_for(shell: str) -> str:
@@ -386,6 +395,7 @@ def _zsh_rename_args() -> str:
     lines = [
         "                '--dry-run[预览不执行]'",
         "                '--no-editor[跳过编辑器]'",
+        f"                '--no-gitignore[{_flag_tip('--no-gitignore')}]'",
         f"                '--absolute[{tr(_FLAG_TIPS['--absolute'])}]'",
         "                '--multi-tab[多标签编辑器]'",
         "                '--reverse[反转顺序]'",
@@ -542,7 +552,7 @@ def _fish_sub(sub: str, bools: list[str], value_flags: dict[str, str]) -> list[s
     cond = f"__fish_seen_subcommand_from {sub}"
     for flag in bools:
         lines.append(
-            f"complete -c onomedit -f -n '{cond}' -l {flag[2:]} -d '{tr(_FLAG_TIPS.get(flag, flag))}'"
+            f"complete -c onomedit -f -n '{cond}' -l {flag[2:]} -d '{_flag_tip(flag)}'"
         )
     for flag, vals in value_flags.items():
         name = flag[2:]
@@ -580,7 +590,7 @@ def _gen_psc() -> str:
     words = _sub_list()
     subs = "\n".join(_ps_item(s, tr(_SUB_TIPS[s])) for s in SUBCOMMANDS)
     rename_opts = "\n".join(
-        _ps_item(f, tr(_FLAG_TIPS[f]))
+        _ps_item(f, _flag_tip(f))
         for f in _BOOL_FLAGS["rename"] + _VALUE_FLAGS["rename"]
     )
     history_clear_opts = (

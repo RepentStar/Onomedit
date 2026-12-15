@@ -264,6 +264,14 @@ def _register_rename_parser(sub) -> None:
         "--no-editor", action="store_true", help=tr("跳过编辑器（直接应用规则）")
     )
     p_rename.add_argument(
+        "--no-gitignore",
+        action="store_true",
+        help=choose(
+            "本次不按 Git 忽略规则过滤路径",
+            "Disable Git ignore filtering for this run",
+        ),
+    )
+    p_rename.add_argument(
         "--path-type", choices=config_mod.PATH_TYPES, help=tr("覆盖路径类型")
     )
     p_rename.add_argument(
@@ -534,6 +542,7 @@ def _apply_rename_overrides(cfg, args):
         "multi_tab": True if args.multi_tab else None,
         "editor_timeout": args.timeout,
         "open_editor": False if args.no_editor else None,
+        "respect_gitignore": False if args.no_gitignore else None,
         "sort_by": args.sort_by,
         "sort_reverse": True if args.reverse else None,
     }

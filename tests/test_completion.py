@@ -48,6 +48,12 @@ def test_every_shell_completes_recursive(shell):
 
 
 @pytest.mark.parametrize("shell", completion.supported_shells())
+def test_every_shell_completes_no_gitignore(shell):
+    script = completion.completion_for(shell)
+    assert ("-l no-gitignore" if shell == "fish" else "--no-gitignore") in script
+
+
+@pytest.mark.parametrize("shell", completion.supported_shells())
 def test_every_shell_completes_restore_yes(shell):
     script = completion.completion_for(shell)
     assert ("-l yes" if shell == "fish" else "--yes") in script
@@ -164,6 +170,11 @@ def test_cli_parses_completion_shell():
     args = build_parser().parse_args(["completion", "zsh"])
     assert args.shell == "zsh"
     assert args.handler is not None
+
+
+def test_cli_parses_no_gitignore_flag():
+    args = build_parser().parse_args(["rename", "--no-gitignore"])
+    assert args.no_gitignore is True
 
 
 def test_cli_rejects_unknown_shell():

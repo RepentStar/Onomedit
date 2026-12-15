@@ -1,6 +1,7 @@
 """数据管理：文件收集、子文件夹展开、排除过滤。"""
 
 import os
+import subprocess
 
 import pytest
 
@@ -45,6 +46,243 @@ def test_collect_filters_nonexistent(tmp_path):
     p1.write_text("x", encoding="utf-8")
     got = collection.collect_paths([str(p1), str(tmp_path / "nope.txt")])
     assert got == [str(p1)]
+
+
+def _init_git_repo(root):
+    root.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+
+
+def test_filter_gitignored_uses_git_rules_and_preserves_order(tmp_path):
+    root = tmp_path / "repo"
+    _init_git_repo(root)
+    (root / ".gitignore").write_text("*.log\n!keep.log\n", encoding="utf-8")
+    (root / "nested").mkdir()
+    (root / "nested" / ".gitignore").write_text("*.tmp\n", encoding="utf-8")
+    candidates = [
+        root / "keep.log",
+        root / "drop.log",
+        root / "nested" / "drop.tmp",
+        root / "nested" / "keep.txt",
+    ]
+    for path in candidates:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+
+    items = [PathItem(str(path)) for path in candidates]
+
+    assert [item.full for item in collection.filter_gitignored(items)] == [
+        str(candidates[0]),
+        str(candidates[3]),
+    ]
+
+
+def test_filter_gitignored_keeps_tracked_ignored_file(tmp_path):
+    root = tmp_path / "repo"
+    _init_git_repo(root)
+    tracked = root / "tracked.log"
+    tracked.touch()
+    (root / ".gitignore").write_text("*.log\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-f", "tracked.log"], cwd=root, check=True)
+    ignored = root / "ignored.log"
+    ignored.touch()
+
+    items = [PathItem(str(ignored)), PathItem(str(tracked))]
+
+    assert collection.filter_gitignored(items) == [items[1]]
+
+
+def test_filter_gitignored_supports_newline_paths(tmp_path):
+    root = tmp_path / "repo"
+    _init_git_repo(root)
+    (root / ".gitignore").write_text("*.tmp\n", encoding="utf-8")
+    ignored = root / "line\nbreak.tmp"
+    kept = root / "line\nbreak.txt"
+    # Git can evaluate not-yet-existing paths, including names Windows forbids.
+    if os.name != "nt":
+        ignored.touch()
+        kept.touch()
+    items = [PathItem(str(ignored), is_dir=False), PathItem(str(kept), is_dir=False)]
+
+    assert collection.filter_gitignored(items) == [items[1]]
+
+
+def test_filter_gitignored_treats_pathspec_magic_name_literally(tmp_path):
+    _init_git_repo(tmp_path)
+    (tmp_path / ".gitignore").write_text(":(top)foo\n", encoding="utf-8")
+    candidate = tmp_path / ":(top)foo"
+    items = [PathItem(str(candidate), is_dir=False)]
+
+    assert collection.filter_gitignored(items) == []
+
+
+@pytest.mark.parametrize("path", [":(top)foo", ":/foo", ":!foo", ":^foo"])
+def test_pathspec_magic_detection_covers_short_and_long_forms(path):
+    assert collection._has_pathspec_magic(path)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows filenames cannot contain colons")
+@pytest.mark.parametrize("name", [":/foo", ":!foo", ":^foo"])
+def test_filter_gitignored_treats_short_pathspec_magic_literally(tmp_path, name):
+    _init_git_repo(tmp_path)
+    (tmp_path / ".gitignore").write_text(f"{name}\n", encoding="utf-8")
+    candidate = tmp_path / name
+    candidate.parent.mkdir(parents=True, exist_ok=True)
+    candidate.touch()
+    items = [PathItem(str(candidate), is_dir=False)]
+
+    assert collection.filter_gitignored(items) == []
+
+
+def test_filter_gitignored_resolves_candidate_repo_outside_cwd(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    _init_git_repo(root)
+    (root / ".gitignore").write_text("*.tmp\n", encoding="utf-8")
+    ignored = root / "ignored.tmp"
+    ignored.touch()
+    monkeypatch.chdir(tmp_path)
+
+    items = [PathItem(str(ignored))]
+
+    assert collection.filter_gitignored(items) == []
+
+
+def test_filter_gitignored_leaves_paths_without_repository_unchanged(tmp_path):
+    candidate = tmp_path / "ordinary.tmp"
+    candidate.touch()
+    items = [PathItem(str(candidate))]
+
+    assert collection.filter_gitignored(items) == items
+
+
+def test_filter_gitignored_relative_duplicates_and_spelling(tmp_path, monkeypatch):
+    _init_git_repo(tmp_path)
+    (tmp_path / ".gitignore").write_text("*.tmp\n", encoding="utf-8")
+    (tmp_path / "ignored.tmp").touch()
+    (tmp_path / "keep.txt").touch()
+    monkeypatch.chdir(tmp_path)
+    items = [
+        PathItem("./keep.txt"),
+        PathItem("ignored.tmp"),
+        PathItem("./ignored.tmp"),
+        PathItem("keep.txt"),
+    ]
+
+    result = collection.filter_gitignored(items)
+
+    assert [item.full for item in result] == ["./keep.txt", "keep.txt"]
+    assert result[0] is items[0]
+    assert result[1] is items[3]
+
+
+def test_filter_gitignored_filters_ignored_directories_and_children(tmp_path):
+    _init_git_repo(tmp_path)
+    (tmp_path / ".gitignore").write_text("build/\n", encoding="utf-8")
+    ignored = tmp_path / "build"
+    ignored.mkdir()
+    (ignored / "child.txt").touch()
+    kept = tmp_path / "source"
+    kept.mkdir()
+    items = [PathItem(str(ignored)), PathItem(str(ignored / "child.txt")), PathItem(str(kept))]
+
+    assert collection.filter_gitignored(items) == [items[2]]
+
+
+def test_filter_gitignored_keeps_unignored_batch(tmp_path):
+    _init_git_repo(tmp_path)
+    (tmp_path / "keep.txt").touch()
+    items = [PathItem(str(tmp_path / "keep.txt"))]
+
+    assert collection.filter_gitignored(items) == items
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows forbids newlines in directory names")
+def test_filter_gitignored_handles_newline_in_repository_root(tmp_path):
+    root = tmp_path / "repo\n"
+    _init_git_repo(root)
+    (root / ".gitignore").write_text("*.tmp\n", encoding="utf-8")
+    (root / "ignored.tmp").touch()
+
+    assert collection.filter_gitignored([PathItem(str(root / "ignored.tmp"))]) == []
+
+
+def test_filter_gitignored_groups_repositories_and_caches_directories(tmp_path, monkeypatch):
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    for root in (first, second):
+        _init_git_repo(root)
+        (root / ".gitignore").write_text("*.tmp\n", encoding="utf-8")
+        (root / "sub").mkdir()
+        for directory in (root, root / "sub"):
+            for index in range(20):
+                (directory / f"{index}.tmp").touch()
+    real_run = subprocess.run
+    calls = []
+
+    def record_run(args, **kwargs):
+        calls.append((args, kwargs))
+        return real_run(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", record_run)
+    items = [PathItem(str(path)) for root in (first, second) for path in root.rglob("*.tmp")]
+
+    assert collection.filter_gitignored(items) == []
+    assert len([args for args, _ in calls if "rev-parse" in args]) == 4
+    batches = [(args, kwargs) for args, kwargs in calls if "check-ignore" in args]
+    assert len(batches) == 2
+    assert {os.path.normcase(args[2]) for args, _ in batches} == {
+        os.path.normcase(str(first)), os.path.normcase(str(second))
+    }
+    assert all(kwargs["input"].count(b"\0") == 40 for _, kwargs in batches)
+    # The discovery cache must not leak between invocations.
+    calls.clear()
+    assert collection.filter_gitignored(items) == []
+    assert len([args for args, _ in calls if "rev-parse" in args]) == 4
+
+
+@pytest.mark.parametrize("failure", ["missing", "discovery", "batch", "malformed"])
+def test_filter_gitignored_fails_open(tmp_path, monkeypatch, failure):
+    _init_git_repo(tmp_path)
+    (tmp_path / ".gitignore").write_text("*.tmp\n", encoding="utf-8")
+    (tmp_path / "ignored.tmp").touch()
+    items = [PathItem(str(tmp_path / "ignored.tmp"))]
+    real_run = subprocess.run
+
+    def fail_run(args, **kwargs):
+        if failure == "missing":
+            raise FileNotFoundError("git unavailable")
+        if failure == "discovery" and "rev-parse" in args:
+            return subprocess.CompletedProcess(args, 128, stdout=b"")
+        if "check-ignore" in args:
+            return subprocess.CompletedProcess(
+                args, 128 if failure == "batch" else 0,
+                stdout=b"ignored.tmp\0" if failure == "batch" else b"ignored.tmp",
+            )
+        return real_run(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", fail_run)
+
+    assert collection.filter_gitignored(items) == items
+
+
+def test_filter_gitignored_failed_batch_does_not_disable_other_repositories(tmp_path, monkeypatch):
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    for root in (first, second):
+        _init_git_repo(root)
+        (root / ".gitignore").write_text("*.tmp\n", encoding="utf-8")
+        (root / "ignored.tmp").touch()
+    items = [PathItem(str(root / "ignored.tmp")) for root in (first, second)]
+    real_run = subprocess.run
+
+    def fail_first(args, **kwargs):
+        if "check-ignore" in args and os.path.normcase(args[2]) == os.path.normcase(str(first)):
+            raise OSError("cannot evaluate first repository")
+        return real_run(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", fail_first)
+
+    assert collection.filter_gitignored(items) == [items[0]]
 
 
 def test_collect_glob(tmp_path):

@@ -5,6 +5,7 @@ import builtins
 import io
 import json
 import re
+import subprocess
 from contextvars import copy_context
 from pathlib import Path
 from types import SimpleNamespace
@@ -353,6 +354,103 @@ def test_rename_excluded_paths_uses_shared_fixed_message(cli_language, capsys, l
     captured = capsys.readouterr()
     assert expected in captured.err
     assert captured.out == ""
+
+
+def _gitignore_repo(root: Path, patterns: str = "ignored.txt\n") -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    (root / ".gitignore").write_text(patterns, encoding="utf-8")
+
+
+@pytest.mark.parametrize("input_kind", ["explicit", "glob"])
+def test_rename_filters_gitignored_explicit_and_glob_candidates(
+    tmp_path, monkeypatch, isolated_config, capsys, input_kind
+):
+    from onomedit.cli import main
+
+    root = tmp_path / "repo"
+    _gitignore_repo(root)
+    ignored = root / "ignored.txt"
+    included = root / "included.txt"
+    ignored.touch()
+    included.touch()
+    monkeypatch.chdir(root)
+    paths = ["ignored.txt", "included.txt"] if input_kind == "explicit" else ["*.txt"]
+
+    assert main(["rename", *paths, "--no-editor", "--dry-run"]) == 0
+    output = capsys.readouterr().out
+    assert "included.txt" in output
+    assert "ignored.txt" not in output
+
+
+def test_rename_no_gitignore_keeps_ignored_candidate_without_changing_config(
+    tmp_path, monkeypatch, isolated_config, capsys
+):
+    from onomedit.cli import main
+
+    root = tmp_path / "repo"
+    _gitignore_repo(root)
+    ignored = root / "ignored.txt"
+    ignored.touch()
+    monkeypatch.chdir(root)
+    cfg = config_mod.default_config()
+    cfg.editor = "notepad"
+    config_mod.save_config(cfg)
+    config_before = config_mod.config_path().read_bytes()
+
+    assert main(["rename", "ignored.txt", "--no-gitignore", "--no-editor", "--dry-run"]) == 0
+    output = capsys.readouterr().out
+    assert "ignored.txt" in output
+    assert config_mod.config_path().read_bytes() == config_before
+
+
+def test_rename_respects_config_gitignore_false(tmp_path, monkeypatch, isolated_config, capsys):
+    from onomedit.cli import main
+
+    root = tmp_path / "repo"
+    _gitignore_repo(root)
+    ignored = root / "ignored.txt"
+    ignored.touch()
+    monkeypatch.chdir(root)
+    cfg = config_mod.default_config()
+    cfg.respect_gitignore = False
+    config_mod.save_config(cfg)
+
+    assert main(["rename", "ignored.txt", "--no-editor", "--dry-run"]) == 0
+    assert "ignored.txt" in capsys.readouterr().out
+
+
+def test_rename_filters_gitignored_candidates_after_depth_expansion(
+    tmp_path, monkeypatch, isolated_config, capsys
+):
+    from onomedit.cli import main
+
+    root = tmp_path / "repo"
+    _gitignore_repo(root, "ignored.txt\n")
+    folder = root / "folder"
+    folder.mkdir()
+    (folder / "ignored.txt").touch()
+    (folder / "included.txt").touch()
+    monkeypatch.chdir(root)
+
+    assert main(["rename", "folder", "--depth", "1", "--no-editor", "--dry-run"]) == 0
+    output = capsys.readouterr().out
+    assert "included.txt" in output
+    assert "ignored.txt" not in output
+
+
+@pytest.mark.parametrize(
+    "language, expected",
+    [("zh-CN", "本次不按 Git 忽略规则过滤路径"), ("en-US", "Disable Git ignore filtering for this run")],
+)
+def test_rename_help_describes_no_gitignore(cli_language, capsys, language, expected):
+    from onomedit.cli import main
+
+    cli_language(language)
+    with pytest.raises(SystemExit) as exc:
+        main(["rename", "--help"])
+    assert exc.value.code == 0
+    assert expected in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(

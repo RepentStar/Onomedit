@@ -9,6 +9,7 @@ from onomedit.core.rules import Rule
 
 def test_default_values():
     cfg = config_mod.default_config()
+    assert cfg.respect_gitignore is True
     assert cfg.path_type == "stem"
     assert cfg.open_editor is True
     assert cfg.apply_rules is True
@@ -52,6 +53,7 @@ def test_from_dict_fills_defaults_for_missing():
     assert cfg.path_type == "stem"  # 默认值填充
     assert cfg.exclude.hidden is True
     assert cfg.subdirs_depth == 0
+    assert cfg.respect_gitignore is True
 
 
 def test_from_dict_ignores_unknown_keys():
@@ -96,6 +98,29 @@ def test_set_value_type_inference(isolated_config):
     assert cfg.editor_timeout == 45.5
     config_mod.set_value(cfg, "editor", "notepad")
     assert cfg.editor == "notepad"
+
+
+def test_set_value_respect_gitignore_boolean(isolated_config):
+    cfg = config_mod.default_config()
+
+    config_mod.set_value(cfg, "respect_gitignore", "false")
+
+    assert cfg.respect_gitignore is False
+    config_mod.save_config(cfg)
+    assert config_mod.load_config().respect_gitignore is False
+    config_mod.set_value(cfg, "respect_gitignore", "true")
+    assert cfg.respect_gitignore is True
+    with pytest.raises(ValueError):
+        config_mod.set_value(cfg, "respect_gitignore", "maybe")
+    assert cfg.respect_gitignore is True
+
+
+def test_load_legacy_config_defaults_to_respect_gitignore(isolated_config):
+    path = config_mod.config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"editor": "configured-editor"}', encoding="utf-8")
+
+    assert config_mod.load_config().respect_gitignore is True
 
 
 def test_set_value_errors(isolated_config):

@@ -513,6 +513,8 @@ class RenamePipeline:
         items = collection.build_items(paths)
         if self.cfg.expand_subdirs:
             items = collection.expand_subdirs(items, self.cfg.subdirs_depth)
+        if self.cfg.respect_gitignore:
+            items = collection.filter_gitignored(items)
         items = collection.apply_excludes(
             items, self.cfg.exclude, absolute=self.absolute
         )

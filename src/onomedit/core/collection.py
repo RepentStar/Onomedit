@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import glob
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -106,6 +107,125 @@ def dedupe_items(items: list[PathItem]) -> list[PathItem]:
         seen.add(key)
         out.append(item)
     return out
+
+
+def filter_gitignored(items: list[PathItem]) -> list[PathItem]:
+    """Remove candidates ignored by Git, preserving input order and spelling.
+
+    Repository discovery is cached by candidate directory for this call. Git
+    receives repository-relative paths separated by NUL bytes so unusual names
+    cannot be confused with record boundaries.
+    """
+    if not items:
+        return items
+
+    repositories: dict[str, tuple[str, list[tuple[int, str]]]] = {}
+    discovered: dict[str, str | None] = {}
+    for index, item in enumerate(items):
+        absolute = os.path.abspath(item.full)
+        directory = absolute if os.path.isdir(absolute) else os.path.dirname(absolute)
+        directory_key = os.path.normcase(os.path.normpath(directory))
+        if directory_key not in discovered:
+            try:
+                result = subprocess.run(
+                    ["git", "-C", directory, "rev-parse", "--show-toplevel"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+                root = (
+                    os.fsdecode(result.stdout.removesuffix(b"\n"))
+                    if result.returncode == 0 and result.stdout
+                    else None
+                )
+                discovered[directory_key] = os.path.abspath(root) if root else None
+            except (OSError, subprocess.SubprocessError, ValueError):
+                discovered[directory_key] = None
+        root = discovered[directory_key]
+        if root is None:
+            continue
+        try:
+            relative = os.path.relpath(absolute, root)
+            if relative == os.pardir or relative.startswith(os.pardir + os.sep):
+                continue
+            relative = relative.replace(os.sep, "/")
+            if os.altsep:
+                relative = relative.replace(os.altsep, "/")
+        except (OSError, ValueError):
+            continue
+        root_key = os.path.normcase(os.path.normpath(root))
+        repositories.setdefault(root_key, (root, []))[1].append((index, relative))
+
+    ignored_indices: set[int] = set()
+    for root, candidates in repositories.values():
+        payload = b"".join(os.fsencode(path) + b"\0" for _, path in candidates)
+        has_pathspec_magic = any(_has_pathspec_magic(path) for _, path in candidates)
+        command = ["git"]
+        if has_pathspec_magic:
+            command.append("--literal-pathspecs")
+        command.extend(["-C", root, "check-ignore", "-z", "--stdin"])
+        try:
+            result = subprocess.run(
+                command,
+                input=payload,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError, ValueError):
+            continue
+        if (
+            has_pathspec_magic
+            and result.returncode != 0
+            and b"pathspec magic not supported by this command: 'literal'"
+            in result.stderr
+        ):
+            # Some Git versions reject --literal-pathspecs for check-ignore.
+            # A ./ prefix prevents leading pathspec magic while preserving the
+            # literal repository-relative path on those versions.
+            fallback_payload = b"".join(
+                b"./" + os.fsencode(path) + b"\0" for _, path in candidates
+            )
+            try:
+                result = subprocess.run(
+                    ["git", "-C", root, "check-ignore", "-z", "--stdin"],
+                    input=fallback_payload,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError, ValueError):
+                continue
+        if result.returncode not in (0, 1):
+            continue
+        output = result.stdout
+        if output and not output.endswith(b"\0"):
+            continue
+        try:
+            ignored_paths = {
+                os.path.normcase(os.path.normpath(os.fsdecode(path)))
+                for path in output.split(b"\0")
+                if path
+            }
+        except UnicodeError:
+            continue
+        candidate_paths = {
+            os.path.normcase(os.path.normpath(path)) for _, path in candidates
+        }
+        if not ignored_paths <= candidate_paths:
+            continue
+        ignored_indices.update(
+            index
+            for index, path in candidates
+            if os.path.normcase(os.path.normpath(path)) in ignored_paths
+        )
+
+    return [item for index, item in enumerate(items) if index not in ignored_indices]
+
+
+def _has_pathspec_magic(path: str) -> bool:
+    """Conservatively treat colon-prefixed Git paths as possible magic."""
+    return path.startswith(":")
 
 
 def filter_overlapping_directories(items: list[PathItem]) -> list[PathItem]:

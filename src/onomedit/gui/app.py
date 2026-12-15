@@ -209,9 +209,10 @@ class MainWindow:
                 shown.extend(it.full for it in items)
             else:
                 shown.append(p)
-        items = collection.apply_excludes(
-            [PathItem(p) for p in shown], self.cfg.exclude
-        )
+        items = [PathItem(p) for p in shown]
+        if self.cfg.respect_gitignore:
+            items = collection.filter_gitignored(items)
+        items = collection.apply_excludes(items, self.cfg.exclude)
         items = collection.filter_overlapping_directories(
             collection.dedupe_items(items)
         )
