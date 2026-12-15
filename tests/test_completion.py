@@ -157,7 +157,7 @@ def test_psc_is_custom_completer_with_tips():
     assert "tip='生成 shell 补全脚本'" in script
     assert "tip='编辑器模式批量重命名'" in script
     # 值型选项取值
-    assert "tip='完整路径'" in script and "full" in script
+    assert "tip='相对当前位置的完整路径'" in script and "full" in script
 
 
 def test_cli_parses_completion_shell():

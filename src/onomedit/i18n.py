@@ -327,7 +327,7 @@ _EN_US = {
     "生成 shell 补全脚本": "Generate a shell completion script",
     "显示帮助信息": "Show help",
     "查看重命名日志": "View rename history",
-    "完整路径": "Full path",
+    "相对当前位置的完整路径": "Full path relative to the current location",
     "完整文件名": "File name only",
     "不含扩展名": "Without extension",
     "仅扩展名": "Extension only",
