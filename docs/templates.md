@@ -82,7 +82,7 @@ ${pad(index, width=count)}:${size}
 | `halfwidth(value)`  | 全角 ASCII 范围和全角空格转半角            | `${halfwidth(fullwidth("A 1!"))}` → `A 1!`                                                     |
 | `urldecode(value)`  | URL 百分号解码，结果必须是合法 UTF-8       | `${urldecode("my%20photo")}` → `my photo`；`${urldecode("%E4%B8%AD%E6%96%87%20x")}` → `中文 x` |
 
-`title` 会在非字母字符后重新大写，例如 `${title("they're ßTRAẞE")}` → `They'Re Sstraße`。无效的 `%` 转义或非 UTF-8 字节会使 `urldecode` 报错
+`title` 会在非字母字符后重新大写，例如 `${title("they're ßTRAẞE")}` → `They'Re Sstraße`。`urldecode` 只解码 `%XX` 百分号转义（不把 `+` 转为空格）；无效的 `%` 转义或非 UTF-8 字节会使 `urldecode` 报错
 
 ### `date(value, format)`
 
@@ -198,7 +198,7 @@ ${uuid()}-${stem}
 
 ### `clipboard()`
 
-无参数，取批次开始时的剪贴板文本。文本为空、只有空白或包含换行（`\n`、`\r`）时报错。剪贴板内容只展开一次，不会再次解析模板；剪贴板本身为 `${uuid()}` 时输出就是字面 `${uuid()}`
+无参数，取批次开始时的剪贴板文本。文本为空（或未获取到文本）或包含换行/行分隔符（`\n`、`\r`、`\v`、`\f`、`\x1c`–`\x1e`、`\x85`、`\u2028`、`\u2029`）时报错。剪贴板内容只展开一次，不会再次解析模板；剪贴板本身为 `${uuid()}` 时输出就是字面 `${uuid()}`
 
 ```text
 ${clipboard()}-${stem}
@@ -262,4 +262,4 @@ $${date(now, "yyyy")} → 字面输出 ${date(now, "yyyy")}
 - 只要任意一行包含未转义的 `${...}`，该批次就按模板批次处理并进入确认流程；只有 `$$` 转义的批次走普通流程
 - 自动规则（`auto_rules`）在模板解析前应用，规则可以插入 `${...}` 表达式，这类批次同样进入模板确认流程；`${value}` 仍取原字段值
 - 计划中的 `now`、`mtime`、`ctime`、`size` 和剪贴板在开始编辑前捕获，随机值、编号和展开结果在生成计划时冻结
-- 模板行的目标若已被占用，计划会生成带编号的替代目标（如 `TARGET (1).txt`，预览状态为 `numbered conflict target`）；多行产生重复目标或目标目录存在依赖冲突时会报错
+- 模板行的目标若已被占用，计划会生成带编号的替代目标（如 `TARGET (1).txt`，CLI 预览状态为 `[conflict-resolved]`，GUI 显示为“已处理冲突”/“Conflict resolved”）；多行产生重复目标或目标目录存在依赖冲突时会报错

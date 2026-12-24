@@ -51,7 +51,7 @@ onomedit rename "*.jpg" "*.png"         # 同时匹配两类，推荐写法
 
 ### 递归匹配通配符
 
-独占一个路径段的 `**` 匹配零层或任意多层目录。`./**/*.txt` 搜索当前目录及各层子目录，`./sub/**` 匹配 `sub` 本身及各层子项。写在名称里的 `**` 按普通通配符处理，例如 `./**.txt` 等效于 `./*.txt`，如果想递归搜索匹配当前位置下所有 `.txt` 文件请用 `-r`
+独占一个路径段的 `**` 匹配零层或任意多层目录。`./**/*.txt` 搜索当前目录及各层子目录中的 `.txt` 文件，`./sub/**` 只匹配 `sub` 下各层子目录中的文件（不包含 `sub` 本身或子目录）。写在名称里的 `**` 按普通通配符处理，例如 `./**.txt` 等效于 `./*.txt`，如果想递归搜索匹配当前位置下所有 `.txt` 文件请用 `-r`
 
 `-r` 或 `--recursive` 会在通配符模式的最后一个路径段前插入 `**`。例如，`-r './src/*.txt'` 等效于 `'./src/**/*.txt'`。模式已有独立的 `**` 时沿用原模式，显式文件和目录路径直接进入目录展开步骤
 
@@ -225,7 +225,7 @@ onomedit rename "*.jpg" --timeout 30.5
 | `name`    | 文件名，不区分大小写               | `onomedit rename . --depth 1 --sort-by name`    |
 | `path`    | 完整路径                           | `onomedit rename . --depth 2 --sort-by path`    |
 | `mtime`   | 修改时间，旧到新                   | `onomedit rename . --depth 1 --sort-by mtime`   |
-| `ctime`   | 创建时间，旧到新                   | `onomedit rename . --depth 1 --sort-by ctime`   |
+| `ctime`   | 创建时间，旧到新（系统不支持时回退为修改时间） | `onomedit rename . --depth 1 --sort-by ctime`   |
 | `size`    | 文件大小，小到大；目录按系统统计值 | `onomedit rename . --depth 1 --sort-by size`    |
 
 持久设置：
