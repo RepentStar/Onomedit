@@ -228,14 +228,16 @@ def load_config() -> Config:
         save_config(cfg)
         return cfg
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
         if not isinstance(raw, dict):
             raise ValueError("config root is not an object")
         cfg = from_dict(raw)
         cfg = migrate(cfg)
         if not cfg.editor.strip():
+            before = cfg.editor
             _ensure_default_editor(cfg)
-            save_config(cfg)
+            if cfg.editor != before:
+                save_config(cfg)
         return cfg
     except (OSError, ValueError, json.JSONDecodeError):
         try:

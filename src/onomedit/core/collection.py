@@ -11,6 +11,7 @@ from pathlib import Path
 from onomedit.core.absolute_path import (
     AbsoluteItem,
     SourceEntry,
+    path_case_key,
     row_error,
     source_path,
 )
@@ -35,14 +36,34 @@ SORT_BY_CHOICES: tuple[str, ...] = (
 )
 
 
+def path_key(path: str) -> str:
+    """Return a normalized, volume-aware comparison key for ``path``."""
+    return path_case_key(os.path.normpath(os.path.abspath(path)))
+
+
+def creation_time(st: os.stat_result) -> float:
+    """Return file creation timestamp, falling back to mtime when unsupported."""
+    birthtime = getattr(st, "st_birthtime", None)
+    if birthtime is not None:
+        return birthtime
+    if os.name == "nt":
+        return st.st_ctime
+    return st.st_mtime
+
+
 def read_stream_paths(stream=None) -> list[str]:
-    """从 stdin 逐行读取路径（管道输入），清洗空白并跳过空行。
+    """从 stdin 逐行读取路径（管道输入），去掉行尾换行并跳过空行。
 
     配合 shell 管道：``dir /b | onomedit rename`` 之类把外部命令输出直接当作
     待重命名路径列表。相对路径按进程当前工作目录解析（与 glob 一致）。
     """
     stream = stream if stream is not None else sys.stdin
-    return [line.strip() for line in stream if line.strip()]
+    out: list[str] = []
+    for line in stream:
+        cleaned = line.rstrip("\r\n")
+        if cleaned.strip():
+            out.append(cleaned)
+    return out
 
 
 def collect_paths(
@@ -63,7 +84,9 @@ def collect_paths(
     expanded: list[str] = []
     separators = os.sep + (os.altsep or "")
     for p in paths:
-        if glob.has_magic(p):
+        if os.path.exists(p):
+            expanded.append(p)
+        elif glob.has_magic(p):
             tail = os.path.splitdrive(p)[1]
             if os.altsep:
                 tail = tail.replace(os.altsep, os.sep)
@@ -95,13 +118,13 @@ def dedupe_items(items: list[PathItem]) -> list[PathItem]:
     """按规范化绝对路径去重，保留首次出现的条目。
 
     Windows 文件系统大小写不敏感，且 ``a.txt`` 与 ``.\\a.txt``、``./A.TXT`` 均
-    指向同一文件，故以 ``normcase(abspath(...))`` 为去重键（POSIX 上 normcase
-    原样返回，大小写不同的文件不会被误合并）。
+    指向同一文件，故以规范化绝对路径键去重（Linux 保留大小写，Windows 及
+    macOS 大小写不敏感卷自动折叠大小写）。
     """
     seen: set[str] = set()
     out: list[PathItem] = []
     for item in items:
-        key = os.path.normcase(os.path.abspath(item.full))
+        key = path_key(item.full)
         if key in seen:
             continue
         seen.add(key)
@@ -109,39 +132,94 @@ def dedupe_items(items: list[PathItem]) -> list[PathItem]:
     return out
 
 
+def _git_subprocess_kwargs() -> dict:
+    if os.name == "nt":
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+    return {}
+
+
+def _run_git_toplevel(directory: str) -> str | None:
+    try:
+        result = subprocess.run(
+            ["git", "-C", directory, "rev-parse", "--show-toplevel"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            **_git_subprocess_kwargs(),
+        )
+        root = (
+            os.fsdecode(result.stdout.removesuffix(b"\r\n").removesuffix(b"\n"))
+            if result.returncode == 0 and result.stdout
+            else None
+        )
+        return os.path.abspath(root) if root else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def _discover_git_root(
+    directory: str, discovered: dict[str, str | None], *, use_env_override: bool
+) -> str | None:
+    normalized = os.path.normpath(directory)
+    directory_key = path_case_key(normalized)
+    if directory_key in discovered:
+        return discovered[directory_key]
+    if use_env_override:
+        root = _run_git_toplevel(normalized)
+        discovered[directory_key] = root
+        return root
+
+    visited: list[str] = []
+    cur = normalized
+    while True:
+        cur_key = path_case_key(cur)
+        if cur_key in discovered:
+            root = discovered[cur_key]
+            for key in visited:
+                discovered[key] = root
+            return root
+        visited.append(cur_key)
+        base = os.path.basename(cur)
+        if base == ".git" or (os.name == "nt" and base.lower() == ".git"):
+            for key in visited:
+                discovered[key] = None
+            return None
+        if os.path.lexists(os.path.join(cur, ".git")):
+            root = _run_git_toplevel(cur)
+            for key in visited:
+                discovered[key] = root
+            return root
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            for key in visited:
+                discovered[key] = None
+            return None
+        cur = parent
+
+
 def filter_gitignored(items: list[PathItem]) -> list[PathItem]:
     """Remove candidates ignored by Git, preserving input order and spelling.
 
-    Repository discovery is cached by candidate directory for this call. Git
-    receives repository-relative paths separated by NUL bytes so unusual names
-    cannot be confused with record boundaries.
+    Repository discovery walks parent directories in-process and caches ancestor
+    results for this call. Git receives repository-relative paths separated by
+    NUL bytes so unusual names cannot be confused with record boundaries.
     """
     if not items:
         return items
 
+    use_env_override = bool(
+        os.environ.get("GIT_DIR")
+        or os.environ.get("GIT_WORK_TREE")
+        or os.environ.get("GIT_CEILING_DIRECTORIES")
+    )
     repositories: dict[str, tuple[str, list[tuple[int, str]]]] = {}
     discovered: dict[str, str | None] = {}
     for index, item in enumerate(items):
         absolute = os.path.abspath(item.full)
         directory = absolute if os.path.isdir(absolute) else os.path.dirname(absolute)
-        directory_key = os.path.normcase(os.path.normpath(directory))
-        if directory_key not in discovered:
-            try:
-                result = subprocess.run(
-                    ["git", "-C", directory, "rev-parse", "--show-toplevel"],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    check=False,
-                )
-                root = (
-                    os.fsdecode(result.stdout.removesuffix(b"\n"))
-                    if result.returncode == 0 and result.stdout
-                    else None
-                )
-                discovered[directory_key] = os.path.abspath(root) if root else None
-            except (OSError, subprocess.SubprocessError, ValueError):
-                discovered[directory_key] = None
-        root = discovered[directory_key]
+        root = _discover_git_root(
+            directory, discovered, use_env_override=use_env_override
+        )
         if root is None:
             continue
         try:
@@ -153,10 +231,11 @@ def filter_gitignored(items: list[PathItem]) -> list[PathItem]:
                 relative = relative.replace(os.altsep, "/")
         except (OSError, ValueError):
             continue
-        root_key = os.path.normcase(os.path.normpath(root))
+        root_key = path_case_key(os.path.normpath(root))
         repositories.setdefault(root_key, (root, []))[1].append((index, relative))
 
     ignored_indices: set[int] = set()
+    git_kwargs = _git_subprocess_kwargs()
     for root, candidates in repositories.values():
         payload = b"".join(os.fsencode(path) + b"\0" for _, path in candidates)
         has_pathspec_magic = any(_has_pathspec_magic(path) for _, path in candidates)
@@ -171,6 +250,7 @@ def filter_gitignored(items: list[PathItem]) -> list[PathItem]:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 check=False,
+                **git_kwargs,
             )
         except (OSError, subprocess.SubprocessError, ValueError):
             continue
@@ -193,6 +273,7 @@ def filter_gitignored(items: list[PathItem]) -> list[PathItem]:
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
                     check=False,
+                    **git_kwargs,
                 )
             except (OSError, subprocess.SubprocessError, ValueError):
                 continue
@@ -230,7 +311,10 @@ def _has_pathspec_magic(path: str) -> bool:
 
 def filter_overlapping_directories(items: list[PathItem]) -> list[PathItem]:
     """Remove directory candidates that have another selected descendant."""
-    identities = [_candidate_path_keys(item.full) for item in items]
+    if not any(item.is_dir for item in items):
+        return items
+    real_parents: dict[str, str] = {}
+    identities = [_candidate_path_keys(item.full, real_parents) for item in items]
     lexical_directories = {
         identities[index][0] for index, item in enumerate(items) if item.is_dir
     }
@@ -243,12 +327,12 @@ def filter_overlapping_directories(items: list[PathItem]) -> list[PathItem]:
         lexical_overlaps.update(
             key
             for parent in Path(lexical_path).parents
-            if (key := os.path.normcase(str(parent))) in lexical_directories
+            if (key := path_case_key(str(parent))) in lexical_directories
         )
         resolved_overlaps.update(
             key
             for parent in Path(resolved_path).parents
-            if (key := os.path.normcase(str(parent))) in resolved_directories
+            if (key := path_case_key(str(parent))) in resolved_directories
         )
     out: list[PathItem] = []
     for index, item in enumerate(items):
@@ -261,14 +345,23 @@ def filter_overlapping_directories(items: list[PathItem]) -> list[PathItem]:
     return out
 
 
-def _candidate_path_keys(path: str) -> tuple[str, str]:
+def _candidate_path_keys(
+    path: str, real_parents: dict[str, str] | None = None
+) -> tuple[str, str]:
     """Return lexical and parent-resolved identities for one directory entry."""
     lexical_path = os.path.normpath(os.path.abspath(path))
     parent = os.path.dirname(lexical_path)
-    resolved_entry = os.path.join(os.path.realpath(parent), os.path.basename(lexical_path))
+    if real_parents is not None:
+        resolved_parent = real_parents.get(parent)
+        if resolved_parent is None:
+            resolved_parent = os.path.realpath(parent)
+            real_parents[parent] = resolved_parent
+    else:
+        resolved_parent = os.path.realpath(parent)
+    resolved_entry = os.path.join(resolved_parent, os.path.basename(lexical_path))
     return (
-        os.path.normcase(lexical_path),
-        os.path.normcase(os.path.normpath(resolved_entry)),
+        path_case_key(lexical_path),
+        path_case_key(os.path.normpath(resolved_entry)),
     )
 
 
@@ -341,13 +434,13 @@ def sort_items(
             return list(reversed(items))
         return items
     if sort_by == SORT_BY_NAME:
-        key = lambda i: os.path.normcase(i.name)
+        key = lambda i: i.name.lower()
     elif sort_by == SORT_BY_PATH:
-        key = lambda i: os.path.normcase(i.full)
+        key = lambda i: path_case_key(i.full)
     elif sort_by == SORT_BY_MTIME:
         key = lambda i: _stat_attr(i.full, "st_mtime")
     elif sort_by == SORT_BY_CTIME:
-        key = lambda i: _stat_attr(i.full, "st_ctime")
+        key = lambda i: _stat_ctime(i.full)
     else:  # SORT_BY_SIZE
         key = lambda i: _stat_attr(i.full, "st_size")
     return sorted(items, key=key, reverse=reverse)
@@ -356,6 +449,13 @@ def sort_items(
 def _stat_attr(path: str, attr: str):
     try:
         return getattr(os.stat(path), attr)
+    except OSError:
+        return 0.0
+
+
+def _stat_ctime(path: str) -> float:
+    try:
+        return creation_time(os.stat(path))
     except OSError:
         return 0.0
 

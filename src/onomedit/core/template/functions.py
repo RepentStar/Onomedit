@@ -7,11 +7,12 @@ import re
 import uuid as uuid_module
 from datetime import datetime
 from typing import Protocol
-from urllib.parse import unquote
 
 from onomedit.utils.transforms import to_fullwidth, to_halfwidth
 
 from .types import ValueType
+
+_HEX_DIGITS = frozenset(b"0123456789abcdefABCDEF")
 
 MAX_OUTPUT_LENGTH = 65536
 PARAMETERS = {
@@ -135,7 +136,7 @@ def convert_text(name: str, args: list[object], named: dict[str, object], random
         elif name == "trim": value = value.strip()
         elif name == "fullwidth": value = to_fullwidth(value)
         elif name == "halfwidth": value = to_halfwidth(value)
-        elif name == "urldecode": value = unquote(value)
+        elif name == "urldecode": value = _strict_urldecode(value)
         check_length(len(value))
         return ValueType.STRING, value
     if name == "replace":
@@ -206,6 +207,31 @@ def convert_text(name: str, args: list[object], named: dict[str, object], random
         row_cache["__seq_settings__" + name_value] = settings
         return ValueType.STRING, (str(start).zfill(width) if width else str(start))
     raise FunctionError(f"unknown function {name}")
+
+
+def _strict_urldecode(value: str) -> str:
+    raw = value.encode("utf-8")
+    out = bytearray()
+    i = 0
+    length = len(raw)
+    while i < length:
+        byte = raw[i]
+        if byte == 0x25:  # '%'
+            if (
+                i + 2 >= length
+                or raw[i + 1] not in _HEX_DIGITS
+                or raw[i + 2] not in _HEX_DIGITS
+            ):
+                raise FunctionError("invalid URL escape")
+            out.append(int(raw[i + 1 : i + 3], 16))
+            i += 3
+        else:
+            out.append(byte)
+            i += 1
+    try:
+        return out.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise FunctionError("URL escape is not UTF-8") from exc
 
 
 def _bounded_case(value: str, operation) -> str:

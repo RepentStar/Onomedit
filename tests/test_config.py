@@ -396,3 +396,35 @@ def test_merge_exclude_tags_no_tags_returns_copy():
     base = config_mod.ExcludeOptions(readonly=True)
     merged = config_mod.merge_exclude_tags(base, [])
     assert merged is not base and merged.readonly is True
+
+
+def test_load_config_strips_utf8_bom_without_creating_backup(isolated_config):
+    path = config_mod.config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"editor": "my-editor", "path_type": "name"}', encoding="utf-8-sig")
+
+    cfg = config_mod.load_config()
+
+    assert cfg.editor == "my-editor"
+    assert cfg.path_type == "name"
+    assert not path.with_suffix(".json.bak").exists()
+
+
+def test_load_config_does_not_rewrite_when_detect_default_editor_returns_empty(
+    isolated_config, monkeypatch
+):
+    path = config_mod.config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = b'{"editor": "", "custom_keep": true}'
+    path.write_bytes(raw)
+    monkeypatch.setattr(config_mod, "detect_default_editor", lambda: "")
+    writes = []
+    monkeypatch.setattr(
+        config_mod, "save_config", lambda cfg: writes.append(cfg)
+    )
+
+    cfg = config_mod.load_config()
+
+    assert cfg.editor == ""
+    assert writes == []
+    assert path.read_bytes() == raw

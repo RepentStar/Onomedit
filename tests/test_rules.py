@@ -102,3 +102,30 @@ def test_invalid_rule_fields():
         Rule(kind="bogus")
     with pytest.raises(ValueError):
         Rule(insert_at="middle")
+
+
+def test_compile_rules_matches_apply_rule_and_skips_invalid_patterns():
+    from onomedit.core.rules import apply_compiled_rule, compile_rules
+
+    rule_list = [
+        Rule(kind=KIND_REPLACE_ICASE, find="img", replace="photo", condition=r"^\w+"),
+        Rule(kind=KIND_REGEX, find=r"(\d+)", replace=r"_\1"),
+        Rule(kind=KIND_REGEX, find="(", replace="broken"),
+        Rule(kind=KIND_REPLACE, find="x", replace="y", condition="("),
+        Rule(kind=KIND_REPLACE, find="photo", replace="disabled", enabled=False),
+    ]
+    compiled = compile_rules(rule_list)
+    assert len(compiled) == 4  # disabled rule filtered out
+    assert compiled[0].find_re is not None and compiled[0].condition_re is not None
+    assert compiled[1].find_re is not None
+    assert compiled[2].invalid is True
+    assert compiled[3].invalid is True
+
+    value = "IMG42"
+    via_compiled = value
+    for item in compiled:
+        via_compiled = apply_compiled_rule(via_compiled, item)
+    via_direct = value
+    for rule in rule_list:
+        via_direct = apply_rule(via_direct, rule)
+    assert via_compiled == via_direct == "photo_42"

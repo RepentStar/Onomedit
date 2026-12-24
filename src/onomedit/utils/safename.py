@@ -6,14 +6,16 @@
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
-# Windows 保留设备名（不区分大小写，忽略扩展名）
+# Windows 保留设备名（不区分大小写，忽略扩展名及点前尾随空格）
 WINDOWS_RESERVED = frozenset(
-    ["CON", "PRN", "AUX", "NUL"]
+    ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
     + [f"COM{i}" for i in range(1, 10)]
     + [f"LPT{i}" for i in range(1, 10)]
+    + [f"{prefix}{digit}" for prefix in ("COM", "LPT") for digit in "¹²³"]
 )
 
 # 文件名非法字符：Windows 保留字符 + 控制字符
@@ -37,25 +39,47 @@ def sanitize_name(name: str, *, replace: str = "_") -> str:
     if not name:
         return replace
     stem, dot, ext = name.partition(".")
-    if stem.upper() in WINDOWS_RESERVED:
+    if stem.rstrip(" ").upper() in WINDOWS_RESERVED:
         name = "_" + stem + dot + ext
     return name
 
 
-def unique_path(target: Path) -> Path:
+def unique_path(
+    target: Path,
+    is_dir: bool = False,
+    *,
+    reserved: set[str] | frozenset[str] | None = None,
+    key_fn=None,
+) -> Path:
     """目标路径已存在时追加序号 ``名 (1).扩展名``（2、3 …递增）。
 
     仅用于与文件系统真实存在的文件冲突的场景；批次内部冲突由执行器处理。
     """
-    if not target.exists():
+
+    def _occupied(candidate: Path) -> bool:
+        if os.path.lexists(candidate):
+            return True
+        if reserved is not None:
+            key = (
+                key_fn(str(candidate))
+                if key_fn is not None
+                else os.path.normcase(os.path.abspath(str(candidate)))
+            )
+            if key in reserved:
+                return True
+        return False
+
+    if not _occupied(target):
         return target
     n = 1
     while True:
-        candidate = numbered_path(target, n)
-        if not candidate.exists():
+        candidate = numbered_path(target, n, is_dir=is_dir)
+        if not _occupied(candidate):
             return candidate
         n += 1
 
 
-def numbered_path(target: Path, number: int) -> Path:
+def numbered_path(target: Path, number: int, is_dir: bool = False) -> Path:
+    if is_dir:
+        return target.parent / f"{target.name} ({number})"
     return target.parent / f"{target.stem} ({number}){target.suffix}"

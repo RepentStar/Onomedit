@@ -46,3 +46,33 @@ def test_unique_path_keeps_extension(tmp_path):
     (tmp_path / "x.tar.gz").write_text("1", encoding="utf-8")
     result = unique_path(tmp_path / "x.tar.gz")
     assert result.name == "x.tar (1).gz"
+
+
+def test_reserved_names_extended_and_trailing_space_before_dot():
+    for name in ("CONIN$", "CONOUT$", "conin$", "COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³"):
+        assert sanitize_name(name) == f"_{name}"
+        assert sanitize_name(f"{name}.txt") == f"_{name}.txt"
+    assert sanitize_name("CON .txt") == "_CON .txt"
+    assert sanitize_name("NUL   .log") == "_NUL   .log"
+
+
+def test_numbered_and_unique_path_for_dotted_directories(tmp_path):
+    from onomedit.utils.safename import numbered_path
+
+    folder = tmp_path / "v1.2"
+    folder.mkdir()
+    assert numbered_path(folder, 1, is_dir=True) == tmp_path / "v1.2 (1)"
+    assert numbered_path(folder, 1, is_dir=False) == tmp_path / "v1 (1).2"
+    assert unique_path(folder, is_dir=True) == tmp_path / "v1.2 (1)"
+    assert unique_path(folder, is_dir=False) == tmp_path / "v1 (1).2"
+
+
+def test_unique_path_skips_reserved_targets(tmp_path):
+    (tmp_path / "a.txt").write_text("1", encoding="utf-8")
+    reserved = {str(tmp_path / "a (1).txt").lower()}
+    got = unique_path(
+        tmp_path / "a.txt",
+        reserved=reserved,
+        key_fn=lambda p: p.lower(),
+    )
+    assert got == tmp_path / "a (2).txt"

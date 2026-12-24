@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
+import stat
 import tempfile
 import time
 from contextlib import contextmanager
@@ -112,10 +114,77 @@ class RestoreSnapshot:
         return [entry.pair for entry in self.entries]
 
 
-def read_optional(path: Path) -> bytes | None:
+def _is_reparse_or_link(st: os.stat_result) -> bool:
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_reparse_tag", 0))
+
+
+def check_log_dir(log_dir: Path) -> None:
+    """Reject symlinked or non-directory log directories."""
     try:
-        path.lstat()
+        st = os.lstat(log_dir)
     except FileNotFoundError:
+        return
+    if not stat.S_ISDIR(st.st_mode) or _is_reparse_or_link(st):
+        code = getattr(errno, "ELOOP", errno.EINVAL)
+        raise OSError(
+            code,
+            tr("日志目录必须是普通目录，不能是符号链接或重解析点"),
+            str(log_dir),
+        )
+
+
+def check_log_path(path: Path, *, must_exist: bool = False) -> bool:
+    """Validate that ``path`` is an ordinary regular file, never a symlink.
+
+    Returns True when the file exists, False when missing (if ``must_exist`` is False).
+    """
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        if must_exist:
+            raise
+        return False
+    if _is_reparse_or_link(st) or not stat.S_ISREG(st.st_mode):
+        code = getattr(errno, "ELOOP", errno.EINVAL)
+        raise OSError(
+            code,
+            tr("活动日志必须是独立的普通文件"),
+            str(path),
+        )
+    return True
+
+
+def open_log_file(path: Path, mode: str, *, encoding: str | None = "utf-8"):
+    """Open a log file refusing symlinks and non-regular files."""
+    check_log_dir(path.parent)
+    check_log_path(path, must_exist="r" in mode and "+" not in mode)
+    if "a" in mode:
+        flags = (os.O_RDWR if "+" in mode else os.O_WRONLY) | os.O_CREAT | os.O_APPEND
+    elif "w" in mode:
+        flags = (os.O_RDWR if "+" in mode else os.O_WRONLY) | os.O_CREAT | os.O_TRUNC
+    else:
+        flags = os.O_RDONLY
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    flags |= getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags, 0o600)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or _is_reparse_or_link(st):
+            raise OSError(
+                errno.EINVAL,
+                tr("活动日志必须是独立的普通文件"),
+                str(path),
+            )
+    except BaseException:
+        os.close(fd)
+        raise
+    if "b" in mode:
+        return os.fdopen(fd, mode)
+    return os.fdopen(fd, mode, encoding=encoding)
+
+
+def read_optional(path: Path) -> bytes | None:
+    if not check_log_path(path):
         return None
     return path.read_bytes()
 
@@ -238,7 +307,10 @@ class UndoStore:
         return parse_state(self.read_bytes())
 
     def save(self, state: UndoState) -> None:
+        check_log_dir(self.log_dir)
         self.log_dir.mkdir(parents=True, exist_ok=True)
+        # Validate target only if it already exists; never create a 0-byte undo.json before replace.
+        check_log_path(self.path)
         data = (
             json.dumps(state.to_dict(), ensure_ascii=False, indent=2) + "\n"
         ).encode("utf-8")
@@ -248,6 +320,7 @@ class UndoStore:
                 target.write(data)
                 target.flush()
                 os.fsync(target.fileno())
+            check_log_path(self.path)
             os.replace(temporary, self.path)
         except BaseException:
             try:
@@ -258,8 +331,9 @@ class UndoStore:
 
     @contextmanager
     def lock(self):
+        check_log_dir(self.log_dir)
         self.log_dir.mkdir(parents=True, exist_ok=True)
-        with open(self.lock_path, "a+b") as lock:
+        with open_log_file(self.lock_path, "a+b") as lock:
             if os.name == "nt":
                 import msvcrt
 

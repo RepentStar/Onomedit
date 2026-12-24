@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import errno
 import os
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -17,6 +18,7 @@ from onomedit.core.absolute_path import (
     SourceEntry,
     entry_identity,
     matching_entry_names,
+    path_case_key,
     row_error,
     validate_name_segment,
     validate_target,
@@ -79,7 +81,7 @@ def find_duplicate_targets(pairs: list[tuple[str, str]]) -> list[tuple[str, list
     for old, new in pairs:
         if old == new:
             continue
-        key = os.path.normcase(new)
+        key = path_case_key(new)
         first.setdefault(key, new)
         groups.setdefault(key, []).append(old)
     return [(first[key], groups[key]) for key in groups if len(groups[key]) > 1]
@@ -209,6 +211,7 @@ class _WorkItem:
     new: str
     ref: EntryRef | None
     expected: tuple[int, int, int, int] | None
+    is_dir: bool = False
 
 
 class Renamer:
@@ -224,8 +227,9 @@ class Renamer:
         self.log = log
         self.result = RenameResult()
         self._pending: dict[str, _WorkItem] = {}
-        self._removed: set[str] = set()
+        self._removed: set[int] = set()
         self._moved: dict[str, _WorkItem] = {}
+        self._reserved: set[str] = set()
         self._tmp_seq = 0
         self._restore_mode = restore_mode
         self._expected_sources = {
@@ -255,12 +259,27 @@ class Renamer:
             else:
                 expected_values = self._expected_sources.get(old, [])
                 expected = expected_values.pop(0) if expected_values else None
-            items.append(_WorkItem(old, new, ref, expected))
+            is_dir = os.path.isdir(old) and not os.path.islink(old)
+            items.append(_WorkItem(old, new, ref, expected, is_dir=is_dir))
 
-        # 第一阶段：移走冲突目标 + 完成无冲突改名
-        self._pending = {item.old: item for item in items}
+        # 第一阶段：过滤无变化项，保留全部计划目标，再移走冲突目标并完成改名
+        self._pending = {}
+        self._reserved = set()
+        active_items: list[_WorkItem] = []
         for item in items:
-            if item.old in self._removed:
+            old_key = collection.path_key(item.old)
+            new_key = collection.path_key(item.new)
+            self._reserved.add(old_key)
+            self._reserved.add(new_key)
+            if item.old == item.new and not self._restore_mode:
+                self.result.skipped.append(item.old)
+                continue
+            if item.old != item.new:
+                self._pending[old_key] = item
+            active_items.append(item)
+
+        for item in active_items:
+            if id(item) in self._removed:
                 continue
             self._do(item)
 
@@ -269,12 +288,13 @@ class Renamer:
             try:
                 if self._restore_mode:
                     self._check_identity(tmp, item.expected)
-                target = self._move_available(tmp, item.new)
+                target = self._place_available(tmp, item.new, is_dir=item.is_dir)
                 self.result.success.append((item.old, target))
                 self._log_record(item.old, target, item.ref)
             except OSError as e:
-                self.result.failed.append((item.old, item.new, str(e)))
-                self._log_error(f"{item.old} -> {item.new}: {e}")
+                message = self._rollback_temp_after_failure(tmp, item, e)
+                self.result.failed.append((item.old, item.new, message))
+                self._log_error(f"{item.old} -> {item.new}: {message}")
         return self.result
 
     def _check_identity(
@@ -287,10 +307,13 @@ class Renamer:
 
     def _do(self, item: _WorkItem) -> None:
         old, new = item.old, item.new
+        old_key = collection.path_key(old)
         if old == new and not self._restore_mode:
-            self._pending.pop(old, None)
+            if self._pending.get(old_key) is item:
+                self._pending.pop(old_key, None)
             self.result.skipped.append(old)
             return
+        staged_occupant: tuple[str, _WorkItem] | None = None
         try:
             same_entry = old == new
             case_identity = None
@@ -310,7 +333,8 @@ class Renamer:
             elif item.expected is not None:
                 self._check_identity(old, item.expected)
             if same_entry:
-                self._pending.pop(old, None)
+                if self._pending.get(old_key) is item:
+                    self._pending.pop(old_key, None)
                 self.result.skipped.append(old)
                 self._log_record(old, new, item.ref)
                 return
@@ -318,25 +342,65 @@ class Renamer:
                 self._move_case_only(old, new, case_identity)
                 actual = new
             else:
-                self._stage_occupant(new)
-                actual = self._move_available(old, new)
-            self._pending.pop(old, None)
+                staged_occupant = self._stage_occupant(item)
+                actual = self._place_available(old, new, is_dir=item.is_dir)
+            if self._pending.get(old_key) is item:
+                self._pending.pop(old_key, None)
             self.result.success.append((old, actual))
             self._log_record(old, actual, item.ref)
         except OSError as e:
-            self._pending.pop(old, None)
+            if staged_occupant is not None:
+                self._rollback_staged_occupant(*staged_occupant)
+            if self._pending.get(old_key) is item:
+                self._pending.pop(old_key, None)
             self.result.failed.append((old, new, str(e)))
             self._log_error(f"{old} -> {new}: {e}")
 
-    def _stage_occupant(self, new: str) -> None:
-        if new in self._pending and os.path.exists(new):
-            occupant = self._pending[new]
+    def _stage_occupant(self, item: _WorkItem) -> tuple[str, _WorkItem] | None:
+        new_key = collection.path_key(item.new)
+        occupant = self._pending.get(new_key)
+        if occupant is None or occupant is item or not os.path.lexists(occupant.old):
+            return None
+        if self._restore_mode:
+            self._check_identity(occupant.old, occupant.expected)
+        # 链/环：先把尚未执行的目标占用项移出。
+        tmp = self._stage(occupant.old)
+        self._removed.add(id(occupant))
+        self._moved[tmp] = self._pending.pop(new_key)
+        return tmp, occupant
+
+    def _rollback_staged_occupant(self, tmp: str, occupant: _WorkItem) -> None:
+        if os.path.lexists(occupant.old):
+            return
+        try:
             if self._restore_mode:
-                self._check_identity(new, occupant.expected)
-            # 链/环：先把尚未执行的目标占用项移出。
-            tmp = self._stage(new)
-            self._removed.add(new)
-            self._moved[tmp] = self._pending.pop(new)
+                self._check_identity(tmp, occupant.expected)
+            pathitem.rename_no_replace(tmp, occupant.old)
+        except OSError:
+            # Rollback failed; keep ``tmp`` in ``self._moved`` so Phase 2 can
+            # either place it cleanly or report its recovery path.
+            return
+        self._moved.pop(tmp, None)
+        self._removed.discard(id(occupant))
+        self._pending[collection.path_key(occupant.old)] = occupant
+
+    def _rollback_temp_after_failure(
+        self, tmp: str, item: _WorkItem, error: OSError
+    ) -> str:
+        try:
+            if self._restore_mode:
+                self._check_identity(tmp, item.expected)
+            if os.path.lexists(item.old):
+                raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), item.old)
+            pathitem.rename_no_replace(tmp, item.old)
+        except OSError as rollback_error:
+            reason = tr(
+                "暂存恢复失败，恢复路径: {path}；{error}",
+                path=tmp,
+                error=rollback_error,
+            )
+            return f"{error}\n{reason}"
+        return str(error)
 
     def _stage(self, path: str) -> str:
         parent = os.path.dirname(path)
@@ -373,18 +437,48 @@ class Renamer:
                 raise OSError(f"{error}\n{reason}") from rollback_error
             raise
 
+    def _place_available(self, old: str, target: str, *, is_dir: bool = False) -> str:
+        if self._move_available is _DEFAULT_MOVE_AVAILABLE:
+            return self._move_available(
+                old, target, is_dir=is_dir, reserved=self._reserved
+            )
+        return self._move_available(old, target)
+
     @staticmethod
-    def _move_available(old: str, target: str) -> str:
+    def _move_available(
+        old: str,
+        target: str,
+        *,
+        is_dir: bool = False,
+        reserved: set[str] | None = None,
+    ) -> str:
+        target_path = Path(target)
         candidate = target
+        number = 0
         while True:
-            if os.path.lexists(candidate):
-                candidate = str(safename.unique_path(Path(target)))
+            blocked = os.path.lexists(candidate) or (
+                number > 0
+                and reserved is not None
+                and collection.path_key(candidate) in reserved
+            )
+            if blocked:
+                number += 1
+                candidate = str(
+                    safename.numbered_path(target_path, number, is_dir=is_dir)
+                )
                 continue
             try:
                 pathitem.rename_no_replace_ensure_parent(old, candidate)
+                if reserved is not None:
+                    reserved.add(collection.path_key(candidate))
                 return candidate
-            except FileExistsError:
-                candidate = str(safename.unique_path(Path(target)))
+            except OSError as exc:
+                if exc.errno not in (errno.EEXIST, errno.ENOTEMPTY):
+                    raise
+                number += 1
+                candidate = str(
+                    safename.numbered_path(target_path, number, is_dir=is_dir)
+                )
 
     def _log_record(self, old: str, new: str, ref: EntryRef | None) -> None:
         if self.log:
@@ -409,6 +503,9 @@ class Renamer:
                 self.log.record_error(message)
             except OSError as exc:
                 self.result.log_errors.append(f"error.log: {exc}")
+
+
+_DEFAULT_MOVE_AVAILABLE = Renamer._move_available
 
 
 def restore(
@@ -462,6 +559,20 @@ def restore(
             if current.failed or current.log_errors or current.state_errors:
                 break
         return result
+
+
+@dataclass
+class _RowDraft:
+    dir_prefix: str
+    full_mode: bool
+    full: str
+    stem: str
+    ext: str
+    name_only: bool
+    name: str
+    stem_active: bool
+    ext_active: bool
+    name_active: bool
 
 
 class RenamePipeline:
@@ -576,7 +687,11 @@ class RenamePipeline:
                 # PathItems; collected pipeline entries always exist here.
                 metadata = None
             mtime = datetime.fromtimestamp(metadata.st_mtime).astimezone() if metadata else now
-            ctime = datetime.fromtimestamp(metadata.st_ctime).astimezone() if metadata else now
+            ctime = (
+                datetime.fromtimestamp(collection.creation_time(metadata)).astimezone()
+                if metadata
+                else now
+            )
             projects.append(
                 ProjectContext(
                     value=item.serialize(self.cfg.path_type),
@@ -621,7 +736,12 @@ class RenamePipeline:
             )
 
         try:
-            return tempfile_mgr.read_lines(temp_path, count, absolute=self.absolute)
+            return tempfile_mgr.read_lines(
+                temp_path,
+                count,
+                absolute=self.absolute,
+                path_type=self.cfg.path_type,
+            )
         except UnicodeDecodeError as exc:
             raise PipelineError(tr("编辑文件必须使用 UTF-8 编码")) from exc
 
@@ -630,50 +750,45 @@ class RenamePipeline:
     ) -> list[tuple[str, str]]:
         """Apply automatic rules, compile edited rows, and build target pairs."""
         context = self.batch_context or self._snapshot_context(items)
-        editable = []
-        fulls = []
-        selected_fields = []
-        compile_lines = []
-        compile_as_full = []
-        compile_offsets = []
+        compiled_rules = (
+            rules.compile_rules(self.cfg.auto_rules)
+            if self.cfg.apply_rules and self.cfg.enable_auto_rules
+            else []
+        )
+        drafts: list[_RowDraft] = []
+        compile_lines: list[str] = []
+        compile_kinds: list[str] = []
+        compile_offsets: list[int] = []
+        planned_lines: list[str] = []
+
         for line_number, (item, full) in enumerate(zip(items, new_fulls, strict=True), 1):
             try:
-                selected_field = self._template_field(full, item, self.cfg.path_type)
-                if line_number <= len(self._editable_lines):
-                    raw = self._editable_lines[line_number - 1]
-                    if item.with_field(self.cfg.path_type, raw) == full:
-                        if self.cfg.path_type == pathitem.PATH_TYPE_FULL:
-                            start = 0
-                        elif self.cfg.path_type == pathitem.PATH_TYPE_EXT:
-                            start = len(item.full) - len(item.ext)
-                        else:
-                            start = len(item.full) - len(item.name)
-                        selected_field = raw, start, start + len(raw)
-                full, selected_field, external_changed, external_template = self._apply_auto_rules(
-                    full, item, selected_field
-                )
+                draft = self._build_row_draft(item, full, line_number)
+                self._apply_compiled_rules(draft, item, compiled_rules)
             except ValueError as exc:
                 raise PipelineError(row_error(line_number, item.full, full, exc)) from exc
-            fulls.append(full)
-            field, start, end = selected_field
-            editable.append(field)
-            selected_fields.append(selected_field)
-            use_full = self.cfg.path_type == pathitem.PATH_TYPE_FULL or (
-                external_changed and self.cfg.apply_rules and self.cfg.enable_auto_rules
-            )
-            compile_as_full.append(use_full)
-            if use_full and self.cfg.path_type != pathitem.PATH_TYPE_FULL:
-                prefix, suffix = full[:start], full[end:]
-                prefix = prefix.replace("$", "$$")
-                if not external_template or not _contains_template_expression(suffix):
-                    suffix = suffix.replace("$", "$$")
-                compile_lines.append(prefix + field + suffix)
-                compile_offsets.append(len(prefix))
-            else:
-                compile_lines.append(full if use_full else field)
-                compile_offsets.append(0)
+            drafts.append(draft)
+            compile_line, kind, offset, planned = self._compile_spec(draft)
+            compile_lines.append(compile_line)
+            compile_kinds.append(kind)
+            compile_offsets.append(offset)
+            planned_lines.append(planned)
+
+        has_any_expression = any(
+            _contains_template_expression(line) for line in compile_lines
+        )
+        empty_placeholders = [
+            line == ""
+            and (kind == pathitem.PATH_TYPE_EXT or not has_any_expression)
+            for line, kind in zip(compile_lines, compile_kinds, strict=True)
+        ]
+        effective_compile_lines = [
+            "\ue000" if is_empty else line
+            for line, is_empty in zip(compile_lines, empty_placeholders, strict=True)
+        ]
+
         try:
-            compiled = compile_batch(compile_lines, context)
+            compiled = compile_batch(effective_compile_lines, context)
             expanded = compiled.evaluate()
         except TemplateError as exc:
             offset = compile_offsets[exc.row - 1]
@@ -686,67 +801,184 @@ class RenamePipeline:
             ) from exc
         except ValueError as exc:
             raise PipelineError(str(exc)) from exc
+
+        for idx, is_empty in enumerate(empty_placeholders):
+            if is_empty:
+                expanded[idx] = ""
+
         self._compiled = compiled
-        self._planned_lines = tuple(
-            full if is_full else field
-            for full, is_full, field in zip(fulls, compile_as_full, editable, strict=True)
-        )
+        self._planned_lines = tuple(planned_lines)
         self._template_detected = any(
             not isinstance(part, Literal)
             for source_line in compiled.lines
             for part in source_line.parts
         )
+
         pairs = []
-        for line, (item, full, value) in enumerate(zip(items, fulls, expanded), 1):
+        for line, (item, draft, kind, value) in enumerate(
+            zip(items, drafts, compile_kinds, expanded, strict=True), 1
+        ):
+            full = value if kind == pathitem.PATH_TYPE_FULL else draft.dir_prefix + value
             try:
-                sanitized_stem = False
                 has_expression = any(
                     not isinstance(part, Literal)
                     for part in compiled.lines[line - 1].parts
                 )
-                if not compile_as_full[line - 1]:
-                    if has_expression and self.cfg.path_type != pathitem.PATH_TYPE_FULL:
-                        validate_name_segment(value)
-                    _, start, end = selected_fields[line - 1]
-                    if self.cfg.path_type == pathitem.PATH_TYPE_STEM and not item.is_dir:
-                        stem = safename.sanitize_name(value) if self.cfg.safety.sanitize else value
-                        sanitized_stem = self.cfg.safety.sanitize
-                        value = stem
-                    full = fulls[line - 1][:start] + value + fulls[line - 1][end:]
-                else:
+                if kind == pathitem.PATH_TYPE_FULL:
                     full = value
-                if has_expression and self.cfg.path_type == pathitem.PATH_TYPE_STEM and not item.is_dir:
-                    if os.path.basename(full) == item.ext:
-                        raise ValueError("expanded stem cannot be empty")
-                if self.absolute and not self._template_detected:
-                    validate_target(full)
-                full = self._sanitize_plan_target(full, item, stem_sanitized=sanitized_stem)
-                if self.absolute or (self._template_detected and self.cfg.path_type == pathitem.PATH_TYPE_FULL):
-                    full = validate_target(full, final_name=True)
+                    if self.absolute and not self._template_detected:
+                        validate_target(full)
+                    full = self._sanitize_plan_target(full, item)
+                    if self.absolute or (
+                        self._template_detected
+                        and self.cfg.path_type == pathitem.PATH_TYPE_FULL
+                    ):
+                        full = validate_target(full, final_name=True)
+                    else:
+                        validate_text(full)
                 else:
+                    if has_expression:
+                        validate_name_segment(value)
+                    final_name = self._assemble_safe_name(
+                        item, draft, kind, value, has_expression=has_expression
+                    )
+                    full = draft.dir_prefix + final_name
                     validate_text(full)
             except ValueError as exc:
                 raise PipelineError(row_error(line, item.full, full, exc)) from exc
             pairs.append((item.full, full))
         return pairs
 
+    def _build_row_draft(self, item: PathItem, full: str, line_number: int) -> _RowDraft:
+        dir_prefix = item.with_field(pathitem.PATH_TYPE_NAME, "")
+        if self.cfg.path_type == pathitem.PATH_TYPE_FULL:
+            return _RowDraft(
+                dir_prefix=dir_prefix,
+                full_mode=True,
+                full=full,
+                stem="",
+                ext="",
+                name_only=False,
+                name="",
+                stem_active=False,
+                ext_active=False,
+                name_active=False,
+            )
+        if line_number <= len(self._editable_lines):
+            raw = self._editable_lines[line_number - 1]
+            if item.with_field(self.cfg.path_type, raw) == full:
+                if self.cfg.path_type == pathitem.PATH_TYPE_STEM:
+                    return _RowDraft(
+                        dir_prefix=dir_prefix,
+                        full_mode=False,
+                        full=full,
+                        stem=raw,
+                        ext=item.ext,
+                        name_only=False,
+                        name="",
+                        stem_active=True,
+                        ext_active=False,
+                        name_active=False,
+                    )
+                if self.cfg.path_type == pathitem.PATH_TYPE_EXT:
+                    return _RowDraft(
+                        dir_prefix=dir_prefix,
+                        full_mode=False,
+                        full=full,
+                        stem=item.stem,
+                        ext=raw,
+                        name_only=False,
+                        name="",
+                        stem_active=False,
+                        ext_active=True,
+                        name_active=False,
+                    )
+                return _RowDraft(
+                    dir_prefix=dir_prefix,
+                    full_mode=False,
+                    full=full,
+                    stem="",
+                    ext="",
+                    name_only=True,
+                    name=raw,
+                    stem_active=False,
+                    ext_active=False,
+                    name_active=True,
+                )
+        if full.startswith(dir_prefix):
+            tail = full[len(dir_prefix) :]
+            if self.cfg.path_type == pathitem.PATH_TYPE_STEM and (
+                not item.ext or tail.endswith(item.ext)
+            ):
+                stem = tail[: len(tail) - len(item.ext)] if item.ext else tail
+                return _RowDraft(
+                    dir_prefix=dir_prefix,
+                    full_mode=False,
+                    full=full,
+                    stem=stem,
+                    ext=item.ext,
+                    name_only=False,
+                    name="",
+                    stem_active=True,
+                    ext_active=False,
+                    name_active=False,
+                )
+            if self.cfg.path_type == pathitem.PATH_TYPE_EXT and tail.startswith(
+                item.stem
+            ):
+                return _RowDraft(
+                    dir_prefix=dir_prefix,
+                    full_mode=False,
+                    full=full,
+                    stem=item.stem,
+                    ext=tail[len(item.stem) :],
+                    name_only=False,
+                    name="",
+                    stem_active=False,
+                    ext_active=True,
+                    name_active=False,
+                )
+            return _RowDraft(
+                dir_prefix=dir_prefix,
+                full_mode=False,
+                full=full,
+                stem="",
+                ext="",
+                name_only=True,
+                name=tail,
+                stem_active=False,
+                ext_active=False,
+                name_active=True,
+            )
+        return _RowDraft(
+            dir_prefix=dir_prefix,
+            full_mode=True,
+            full=full,
+            stem="",
+            ext="",
+            name_only=False,
+            name="",
+            stem_active=False,
+            ext_active=False,
+            name_active=False,
+        )
+
     @staticmethod
-    def _template_field(full: str, item: PathItem, scope: str) -> tuple[str, int, int]:
-        """Find a path field without interpreting punctuation inside expressions."""
-        masked = list(full)
+    def _mask_expressions(text: str) -> str:
+        masked = list(text)
         index = 0
-        while index < len(full):
-            if full.startswith("$${", index):
+        while index < len(text):
+            if text.startswith("$${", index):
                 index += 3
                 continue
-            if not full.startswith("${", index):
+            if not text.startswith("${", index):
                 index += 1
                 continue
             start = index
             index += 2
             quoted = False
-            while index < len(full):
-                char = full[index]
+            while index < len(text):
+                char = text[index]
                 if quoted and char == "\\":
                     index += 2
                     continue
@@ -757,7 +989,22 @@ class RenamePipeline:
                     break
                 index += 1
             masked[start:index] = "_" * (index - start)
-        pi = PathItem("".join(masked), is_dir=item.is_dir)
+        return "".join(masked)
+
+    @classmethod
+    def _split_masked_name(cls, name: str, *, is_dir: bool) -> tuple[str, str]:
+        if is_dir:
+            return name, ""
+        masked = cls._mask_expressions(name)
+        stem_masked, ext_masked = os.path.splitext(masked)
+        split_at = len(stem_masked)
+        assert len(ext_masked) == len(name) - split_at
+        return name[:split_at], name[split_at:]
+
+    @classmethod
+    def _template_field(cls, full: str, item: PathItem, scope: str) -> tuple[str, int, int]:
+        """Find a path field without interpreting punctuation inside expressions."""
+        pi = PathItem(cls._mask_expressions(full), is_dir=item.is_dir)
         if scope == pathitem.PATH_TYPE_FULL:
             start, end = 0, len(full)
         elif scope == pathitem.PATH_TYPE_EXT:
@@ -768,33 +1015,155 @@ class RenamePipeline:
             end = len(full) - (len(pi.ext) if scope == pathitem.PATH_TYPE_STEM else 0)
         return full[start:end], start, end
 
-    def _apply_auto_rules(self, full: str, item: PathItem,
-                          selected_field: tuple[str, int, int]) -> tuple[str, tuple[str, int, int], bool, bool]:
-        external_changed = False
-        external_template = False
-        if self.cfg.apply_rules and self.cfg.enable_auto_rules:
-            for rule in self.cfg.auto_rules:
-                value, start, end = (
-                    selected_field if rule.scope == self.cfg.path_type
-                    else self._template_field(full, item, rule.scope)
-                )
-                value = rules.apply_rule(value, rule)
-                if rule.scope != self.cfg.path_type and value != full[start:end]:
-                    external_changed = True
-                    external_template = external_template or _contains_template_expression(value)
+    def _apply_compiled_rules(
+        self,
+        draft: _RowDraft,
+        item: PathItem,
+        compiled_rules: list[rules.CompiledRule],
+    ) -> None:
+        for compiled_rule in compiled_rules:
+            rule = compiled_rule.rule
+            if draft.full_mode:
+                value, start, end = self._template_field(draft.full, item, rule.scope)
+                updated = rules.apply_compiled_rule(value, compiled_rule)
                 if self.absolute and rule.scope != pathitem.PATH_TYPE_FULL:
-                    # Only literal separators are path structure at this stage;
-                    # function arguments may themselves contain separators.
-                    if "${" not in value:
-                        validate_name_segment(value)
-                full = full[:start] + value + full[end:]
-                selected_field = (
-                    (value, start, start + len(value)) if rule.scope == self.cfg.path_type
-                    else self._template_field(full, item, self.cfg.path_type)
-                )
-                if self.absolute and "${" not in full:
-                    validate_target(full)
-        return full, selected_field, external_changed, external_template
+                    if "${" not in updated:
+                        validate_name_segment(updated)
+                draft.full = draft.full[:start] + updated + draft.full[end:]
+                if self.absolute and "${" not in draft.full:
+                    validate_target(draft.full)
+                continue
+
+            if rule.scope == pathitem.PATH_TYPE_FULL:
+                cur_name = draft.name if draft.name_only else draft.stem + draft.ext
+                cur_full = draft.dir_prefix + cur_name
+                updated = rules.apply_compiled_rule(cur_full, compiled_rule)
+                if updated != cur_full:
+                    draft.full_mode = True
+                    draft.full = updated
+                    if self.absolute and "${" not in draft.full:
+                        validate_target(draft.full)
+            elif rule.scope == pathitem.PATH_TYPE_NAME:
+                cur_name = draft.name if draft.name_only else draft.stem + draft.ext
+                updated = rules.apply_compiled_rule(cur_name, compiled_rule)
+                if updated != cur_name:
+                    was_active = (
+                        draft.name_active
+                        if draft.name_only
+                        else (draft.stem_active or draft.ext_active)
+                    )
+                    draft.name_only = True
+                    draft.name = updated
+                    draft.name_active = was_active or _contains_template_expression(
+                        updated
+                    )
+            elif rule.scope == pathitem.PATH_TYPE_STEM:
+                if draft.name_only:
+                    s, e = self._split_masked_name(draft.name, is_dir=item.is_dir)
+                    updated = rules.apply_compiled_rule(s, compiled_rule)
+                    if updated != s:
+                        draft.name_only = False
+                        draft.stem = updated
+                        draft.ext = e
+                        draft.stem_active = (
+                            draft.name_active
+                            or _contains_template_expression(updated)
+                        )
+                        draft.ext_active = draft.name_active
+                else:
+                    updated = rules.apply_compiled_rule(draft.stem, compiled_rule)
+                    if updated != draft.stem:
+                        draft.stem = updated
+                        draft.stem_active = (
+                            draft.stem_active
+                            or _contains_template_expression(updated)
+                        )
+            elif rule.scope == pathitem.PATH_TYPE_EXT:
+                if draft.name_only:
+                    s, e = self._split_masked_name(draft.name, is_dir=item.is_dir)
+                    updated = rules.apply_compiled_rule(e, compiled_rule)
+                    if updated != e:
+                        draft.name_only = False
+                        draft.stem = s
+                        draft.ext = updated
+                        draft.stem_active = draft.name_active
+                        draft.ext_active = (
+                            draft.name_active
+                            or _contains_template_expression(updated)
+                        )
+                else:
+                    updated = rules.apply_compiled_rule(draft.ext, compiled_rule)
+                    if updated != draft.ext:
+                        draft.ext = updated
+                        draft.ext_active = (
+                            draft.ext_active
+                            or _contains_template_expression(updated)
+                        )
+
+    def _compile_spec(self, draft: _RowDraft) -> tuple[str, str, int, str]:
+        if draft.full_mode:
+            return draft.full, pathitem.PATH_TYPE_FULL, 0, draft.full
+        if draft.name_only:
+            line = draft.name if draft.name_active else draft.name.replace("$", "$$")
+            return line, pathitem.PATH_TYPE_NAME, 0, draft.name
+        if draft.stem_active and not draft.ext_active:
+            return draft.stem, pathitem.PATH_TYPE_STEM, 0, draft.stem
+        if draft.ext_active and not draft.stem_active:
+            return draft.ext, pathitem.PATH_TYPE_EXT, 0, draft.ext
+        if draft.stem_active and draft.ext_active:
+            combined = draft.stem + draft.ext
+            offset = (
+                len(draft.stem)
+                if self.cfg.path_type == pathitem.PATH_TYPE_EXT
+                and not _contains_template_expression(draft.stem)
+                else 0
+            )
+            return combined, pathitem.PATH_TYPE_NAME, offset, combined
+        combined = draft.stem + draft.ext
+        return combined.replace("$", "$$"), pathitem.PATH_TYPE_NAME, 0, combined
+
+    def _assemble_safe_name(
+        self,
+        item: PathItem,
+        draft: _RowDraft,
+        kind: str,
+        value: str,
+        *,
+        has_expression: bool,
+    ) -> str:
+        sanitize = self.cfg.safety.sanitize
+        if kind == pathitem.PATH_TYPE_STEM:
+            if has_expression and not item.is_dir and value == "":
+                raise ValueError("expanded stem cannot be empty")
+            if not sanitize:
+                return value + draft.ext
+            if item.is_dir:
+                cleaned = safename.sanitize_name(value)
+                return cleaned if cleaned else "_"
+            cleaned_stem = safename.sanitize_name(value)
+            combined = cleaned_stem + draft.ext
+            if not combined:
+                return "_"
+            cleaned = safename.sanitize_name(combined)
+            return cleaned if cleaned else "_"
+        if kind == pathitem.PATH_TYPE_EXT:
+            combined = draft.stem + value
+            if not sanitize:
+                return combined
+            cleaned = safename.sanitize_name(combined)
+            return cleaned if cleaned else "_"
+        # kind == PATH_TYPE_NAME
+        if (
+            has_expression
+            and self.cfg.path_type == pathitem.PATH_TYPE_STEM
+            and not item.is_dir
+            and value == item.ext
+        ):
+            raise ValueError("expanded stem cannot be empty")
+        if not sanitize:
+            return value
+        cleaned = safename.sanitize_name(value)
+        return cleaned if cleaned else "_"
 
     def _sanitize_plan_target(self, full: str, item: PathItem, *, stem_sanitized: bool = False) -> str:
         if self.cfg.path_type == pathitem.PATH_TYPE_FULL and self._template_detected:
@@ -854,7 +1223,11 @@ class RenamePipeline:
                         number = 0
                         while True:
                             number += 1
-                            candidate = str(safename.numbered_path(Path(requested), number))
+                            candidate = str(
+                                safename.numbered_path(
+                                    Path(requested), number, is_dir=move.is_dir
+                                )
+                            )
                             if move.parent.child_key(candidate) not in reserved and not os.path.lexists(candidate):
                                 actual = candidate
                                 reserved.add(move.parent.child_key(candidate))

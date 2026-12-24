@@ -24,9 +24,9 @@ class _Stream:
         return next(self._data)
 
 
-def test_read_stream_paths_strips_and_skips_empty():
-    stream = _Stream(" a.txt\n\nb.txt \r\nc.txt\n")
-    assert collection.read_stream_paths(stream) == ["a.txt", "b.txt", "c.txt"]
+def test_read_stream_paths_strips_newlines_preserves_spaces_and_skips_empty():
+    stream = _Stream(" a.txt\n\n   \nb.txt \r\nc.txt\n")
+    assert collection.read_stream_paths(stream) == [" a.txt", "b.txt ", "c.txt"]
 
 
 def test_read_stream_paths_empty():
@@ -227,7 +227,12 @@ def test_filter_gitignored_groups_repositories_and_caches_directories(tmp_path, 
     items = [PathItem(str(path)) for root in (first, second) for path in root.rglob("*.tmp")]
 
     assert collection.filter_gitignored(items) == []
-    assert len([args for args, _ in calls if "rev-parse" in args]) == 4
+    assert len([args for args, _ in calls if "rev-parse" in args]) == 2
+    if os.name == "nt":
+        assert all(
+            kwargs.get("creationflags") == subprocess.CREATE_NO_WINDOW
+            for _, kwargs in calls
+        )
     batches = [(args, kwargs) for args, kwargs in calls if "check-ignore" in args]
     assert len(batches) == 2
     assert {os.path.normcase(args[2]) for args, _ in batches} == {
@@ -237,7 +242,150 @@ def test_filter_gitignored_groups_repositories_and_caches_directories(tmp_path, 
     # The discovery cache must not leak between invocations.
     calls.clear()
     assert collection.filter_gitignored(items) == []
-    assert len([args for args, _ in calls if "rev-parse" in args]) == 4
+    assert len([args for args, _ in calls if "rev-parse" in args]) == 2
+
+
+def test_filter_gitignored_outside_repo_spawns_no_git(tmp_path, monkeypatch):
+    deep = tmp_path / "a" / "b" / "c"
+    deep.mkdir(parents=True)
+    files = [deep / "one.txt", tmp_path / "a" / "two.txt"]
+    for path in files:
+        path.touch()
+    monkeypatch.delenv("GIT_DIR", raising=False)
+    monkeypatch.delenv("GIT_WORK_TREE", raising=False)
+    monkeypatch.delenv("GIT_CEILING_DIRECTORIES", raising=False)
+    calls = []
+    monkeypatch.setattr(
+        subprocess, "run", lambda *a, **kw: calls.append((a, kw))
+    )
+    items = [PathItem(str(p)) for p in files]
+
+    assert collection.filter_gitignored(items) == items
+    assert calls == []
+
+
+def test_filter_gitignored_honors_git_dir_env_var(tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    work.mkdir()
+    gitdir = tmp_path / "external.git"
+    subprocess.run(
+        ["git", "init", "-q", f"--separate-git-dir={gitdir}"],
+        cwd=work,
+        check=True,
+    )
+    # Remove the .git gitfile so only GIT_DIR locates the repository.
+    (work / ".git").unlink()
+    (work / ".gitignore").write_text("*.tmp\n", encoding="utf-8")
+    ignored = work / "drop.tmp"
+    kept = work / "keep.txt"
+    ignored.touch()
+    kept.touch()
+    monkeypatch.setenv("GIT_DIR", str(gitdir))
+    monkeypatch.setenv("GIT_WORK_TREE", str(work))
+
+    items = [PathItem(str(ignored)), PathItem(str(kept))]
+    assert collection.filter_gitignored(items) == [items[1]]
+
+
+def test_filter_gitignored_handles_nested_repositories(tmp_path):
+    outer = tmp_path / "outer"
+    inner = outer / "sub" / "inner"
+    _init_git_repo(outer)
+    _init_git_repo(inner)
+    (outer / ".gitignore").write_text("*.outer\n", encoding="utf-8")
+    (inner / ".gitignore").write_text("*.inner\n", encoding="utf-8")
+    files = [
+        outer / "a.outer",
+        outer / "a.inner",
+        inner / "b.outer",
+        inner / "b.inner",
+    ]
+    for path in files:
+        path.touch()
+    items = [PathItem(str(p)) for p in files]
+
+    assert collection.filter_gitignored(items) == [items[1], items[2]]
+
+
+def test_collect_paths_prefers_literal_match_with_glob_metacharacters(tmp_path):
+    literal_brackets = tmp_path / "[2024] report.txt"
+    literal_brackets.write_text("bracket", encoding="utf-8")
+    literal_charclass = tmp_path / "[a].txt"
+    literal_charclass.write_text("exact", encoding="utf-8")
+    other = tmp_path / "a.txt"
+    other.write_text("other", encoding="utf-8")
+
+    assert collection.collect_paths([str(literal_brackets)]) == [str(literal_brackets)]
+    assert collection.collect_paths([str(literal_brackets)], recursive=True) == [
+        str(literal_brackets)
+    ]
+    assert collection.collect_paths([str(literal_charclass)]) == [str(literal_charclass)]
+
+
+def test_filter_overlapping_directories_fast_path_and_realpath_cache(tmp_path, monkeypatch):
+    files = [tmp_path / f"f{i}.txt" for i in range(5)]
+    for path in files:
+        path.write_text("x", encoding="utf-8")
+    calls = []
+    real_realpath = os.path.realpath
+
+    def counting_realpath(path):
+        calls.append(path)
+        return real_realpath(path)
+
+    monkeypatch.setattr(os.path, "realpath", counting_realpath)
+
+    file_items = [PathItem(str(p)) for p in files]
+    assert collection.filter_overlapping_directories(file_items) == file_items
+    assert calls == []
+
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    mixed_items = [PathItem(str(folder)), *file_items]
+    assert collection.filter_overlapping_directories(mixed_items) == mixed_items
+    # All 6 items share the same parent tmp_path -> realpath called only once!
+    assert len(calls) == 1
+
+
+def test_sort_items_name_is_case_insensitive_across_mixed_case(tmp_path):
+    names = ["b.txt", "Z.txt", "a.txt", "M.txt"]
+    for name in names:
+        (tmp_path / name).write_text("x", encoding="utf-8")
+    items = [PathItem(str(tmp_path / name)) for name in names]
+    got = collection.sort_items(items, "name")
+    assert [item.name for item in got] == ["a.txt", "b.txt", "M.txt", "Z.txt"]
+
+
+def test_creation_time_falls_back_to_mtime_on_posix_without_birthtime(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(collection.os, "name", "posix")
+    st_with_birth = SimpleNamespace(st_birthtime=100.0, st_mtime=200.0, st_ctime=300.0)
+    st_without_birth = SimpleNamespace(st_mtime=200.0, st_ctime=300.0)
+
+    assert collection.creation_time(st_with_birth) == 100.0
+    assert collection.creation_time(st_without_birth) == 200.0
+
+
+def test_path_case_key_handles_macos_case_insensitive_volume(tmp_path, monkeypatch):
+    from onomedit.core import absolute_path
+
+    absolute_path._VOLUME_CASE_INSENSITIVE.clear()
+    monkeypatch.setattr(absolute_path.os, "name", "posix")
+    monkeypatch.setattr(absolute_path.sys, "platform", "darwin")
+    monkeypatch.setattr(absolute_path.os.path, "normcase", lambda p: p)
+    monkeypatch.setattr(absolute_path.os, "pathconf", lambda _p, _n: 0, raising=False)
+
+    assert absolute_path.path_case_key(str(tmp_path / "File.TXT")) == (
+        absolute_path.path_case_key(str(tmp_path / "file.txt"))
+    )
+
+    absolute_path._VOLUME_CASE_INSENSITIVE.clear()
+    monkeypatch.setattr(absolute_path.os, "pathconf", lambda _p, _n: 1, raising=False)
+    assert absolute_path.path_case_key(str(tmp_path / "File.TXT")) != (
+        absolute_path.path_case_key(str(tmp_path / "file.txt"))
+    )
+    absolute_path._VOLUME_CASE_INSENSITIVE.clear()
 
 
 @pytest.mark.parametrize("failure", ["missing", "discovery", "batch", "malformed"])

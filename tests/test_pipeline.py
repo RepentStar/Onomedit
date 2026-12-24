@@ -1305,3 +1305,218 @@ def test_restore_uses_actual_numbered_target_when_consuming_entry(tmp_path):
     assert old.read_text(encoding="utf-8") == "tracked"
     assert occupied.read_text(encoding="utf-8") == "occupied"
     assert log.undo.load().cursor == "Done"
+
+
+@pytest.mark.parametrize("path_type", ["name", "stem", "ext"])
+@pytest.mark.parametrize(
+    "edited",
+    ["../escaped.txt", "sub/escaped.txt", r"sub\escaped.txt", "/etc/passwd", r"C:\evil\x.txt"],
+)
+def test_non_full_sanitize_prevents_path_traversal(tmp_path, path_type, edited):
+    source = tmp_path / "photo.jpg"
+    source.write_text("x", encoding="utf-8")
+    cfg = _cfg(tmp_path, open_editor=False, path_type=path_type)
+    cfg.safety.sanitize = True
+
+    outcome = RenamePipeline(cfg).plan_editor_mode([str(source)], edited_lines=[edited])
+    target = Path(outcome.pairs[0][1])
+
+    assert target.parent == tmp_path
+    assert target.name != ""
+
+
+def test_stem_mode_directory_sanitize_prevents_path_traversal(tmp_path):
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    cfg = _cfg(tmp_path, open_editor=False, expand_subdirs=False, path_type="stem")
+    cfg.safety.sanitize = True
+
+    outcome = RenamePipeline(cfg).plan_editor_mode(
+        [str(folder)], edited_lines=["../escaped"]
+    )
+    target = Path(outcome.pairs[0][1])
+
+    assert target.parent == tmp_path
+    assert target.name == ".._escaped"
+
+
+@pytest.mark.parametrize(
+    "path_type,filename,is_dir",
+    [
+        ("name", "a.txt", False),
+        ("stem", "Makefile", False),
+        ("stem", "folder", True),
+    ],
+)
+def test_empty_edited_name_falls_back_to_underscore_when_sanitizing(
+    tmp_path, path_type, filename, is_dir
+):
+    source = tmp_path / filename
+    if is_dir:
+        source.mkdir()
+    else:
+        source.write_text("x", encoding="utf-8")
+    cfg = _cfg(tmp_path, open_editor=False, expand_subdirs=False, path_type=path_type)
+    cfg.safety.sanitize = True
+
+    outcome = RenamePipeline(cfg).plan_editor_mode([str(source)], edited_lines=[""])
+
+    assert outcome.pairs == ((str(source), str(tmp_path / "_")),)
+
+
+def test_rules_do_not_resplit_edited_makefile_bak_or_archive_tar(tmp_path):
+    makefile = tmp_path / "Makefile"
+    makefile.write_text("m", encoding="utf-8")
+    cfg_stem = _cfg(
+        tmp_path,
+        open_editor=False,
+        path_type="stem",
+        auto_rules=[
+            Rule(scope="stem", kind="replace", find="bak", replace="old"),
+            Rule(scope="ext", kind="replace", find=".old", replace=".wrong"),
+        ],
+    )
+    out_stem = RenamePipeline(cfg_stem).plan_editor_mode(
+        [str(makefile)], edited_lines=["Makefile.bak"]
+    )
+    assert out_stem.pairs == ((str(makefile), str(tmp_path / "Makefile.old")),)
+
+    archive = tmp_path / "archive.tar.gz"
+    archive.write_text("a", encoding="utf-8")
+    cfg_ext = _cfg(
+        tmp_path,
+        open_editor=False,
+        path_type="ext",
+        auto_rules=[Rule(scope="stem", kind="convert", convert="upper")],
+    )
+    out_ext = RenamePipeline(cfg_ext).plan_editor_mode([str(archive)], edited_lines=[""])
+    assert out_ext.pairs == ((str(archive), str(tmp_path / "ARCHIVE.TAR")),)
+
+
+def test_renamer_filters_unchanged_items_so_b_is_never_displaced(tmp_path):
+    a = tmp_path / "a.txt"
+    b = tmp_path / "b.txt"
+    a.write_text("from-a", encoding="utf-8")
+    b.write_text("keep-b", encoding="utf-8")
+
+    result = Renamer().run([(str(a), str(b)), (str(b), str(b))])
+
+    assert result.failed == []
+    assert result.skipped == [str(b)]
+    assert result.success == [(str(a), str(tmp_path / "b (1).txt"))]
+    assert b.read_text(encoding="utf-8") == "keep-b"
+    assert (tmp_path / "b (1).txt").read_text(encoding="utf-8") == "from-a"
+
+
+def test_renamer_reserves_planned_targets_during_conflict_numbering(tmp_path):
+    (tmp_path / "b.txt").write_text("existing", encoding="utf-8")
+    a = tmp_path / "a.txt"
+    c = tmp_path / "c.txt"
+    a.write_text("from-a", encoding="utf-8")
+    c.write_text("from-c", encoding="utf-8")
+
+    result = Renamer().run(
+        [(str(a), str(tmp_path / "b.txt")), (str(c), str(tmp_path / "b (1).txt"))]
+    )
+
+    assert result.failed == []
+    assert result.success == [
+        (str(a), str(tmp_path / "b (2).txt")),
+        (str(c), str(tmp_path / "b (1).txt")),
+    ]
+    assert (tmp_path / "b.txt").read_text(encoding="utf-8") == "existing"
+    assert (tmp_path / "b (1).txt").read_text(encoding="utf-8") == "from-c"
+    assert (tmp_path / "b (2).txt").read_text(encoding="utf-8") == "from-a"
+
+
+def test_renamer_numbers_colliding_dotted_directory_without_splitting_dot(tmp_path):
+    src = tmp_path / "src"
+    existing = tmp_path / "v1.2"
+    src.mkdir()
+    existing.mkdir()
+    (src / "payload.txt").write_text("src", encoding="utf-8")
+
+    result = Renamer().run([(str(src), str(existing))])
+
+    assert result.failed == []
+    assert result.success == [(str(src), str(tmp_path / "v1.2 (1)"))]
+    assert (tmp_path / "v1.2 (1)" / "payload.txt").read_text(encoding="utf-8") == "src"
+
+
+def test_renamer_phase1_failure_rolls_back_staged_occupant(tmp_path, monkeypatch):
+    a = tmp_path / "a.txt"
+    b = tmp_path / "b.txt"
+    a.write_text("AAA", encoding="utf-8")
+    b.write_text("BBB", encoding="utf-8")
+    original = pathitem.rename_no_replace_ensure_parent
+
+    def fail_a_to_b(old, new):
+        if old == str(a):
+            raise PermissionError("a locked")
+        return original(old, new)
+
+    monkeypatch.setattr(pathitem, "rename_no_replace_ensure_parent", fail_a_to_b)
+
+    result = Renamer().run([(str(a), str(b)), (str(b), str(a))])
+
+    assert len(result.failed) == 1
+    assert result.failed[0][0] == str(a)
+    # b was rolled back to b.txt, then b->a was blocked or kept safe; no stray temp files!
+    assert not list(tmp_path.glob(".__onomedit_tmp_*"))
+    assert a.read_text(encoding="utf-8") == "AAA"
+
+
+def test_renamer_phase2_failure_rolls_back_or_reports_temp_recovery_path(
+    tmp_path, monkeypatch
+):
+    a = tmp_path / "a.txt"
+    b = tmp_path / "b.txt"
+    a.write_text("AAA", encoding="utf-8")
+    b.write_text("BBB", encoding="utf-8")
+    original_ensure = pathitem.rename_no_replace_ensure_parent
+
+    def fail_phase2(old, new):
+        if "__onomedit_tmp_" in old:
+            raise PermissionError("phase2 denied")
+        return original_ensure(old, new)
+
+    monkeypatch.setattr(pathitem, "rename_no_replace_ensure_parent", fail_phase2)
+
+    # Swap: a->b succeeds (occupying b.txt), then phase-2 tmp->a fails,
+    # rollback tmp->b fails because a occupies b.txt -> recovery path reported!
+    result = Renamer().run([(str(a), str(b)), (str(b), str(a))])
+
+    assert result.success == [(str(a), str(b))]
+    assert len(result.failed) == 1
+    assert "__onomedit_tmp_" in result.failed[0][2]
+    temps = list(tmp_path.glob(".__onomedit_tmp_*"))
+    assert len(temps) == 1
+    assert temps[0].read_text(encoding="utf-8") == "BBB"
+
+
+def test_read_lines_allows_empty_file_for_single_ext_mode(tmp_path, isolated_config):
+    empty_file = tmp_path / "empty.txt"
+    empty_file.write_text("", encoding="utf-8")
+    assert tempfile_mgr.read_lines(empty_file, 1, path_type="ext") == [""]
+    with pytest.raises(tempfile_mgr.LineCountError):
+        tempfile_mgr.read_lines(empty_file, 1, path_type="stem")
+    with pytest.raises(tempfile_mgr.LineCountError):
+        tempfile_mgr.read_lines(empty_file, 2, path_type="ext")
+
+    bom_only = tmp_path / "bom.txt"
+    bom_only.write_bytes(b"\xef\xbb\xbf")
+    assert tempfile_mgr.read_lines(bom_only, 1, path_type="ext") == [""]
+
+    source = tmp_path / "photo.jpg"
+    source.write_text("img", encoding="utf-8")
+    cfg = _cfg(tmp_path, path_type="ext", editor="fake")
+
+    def clear_edit(_cmd, temp_path, _sig, **_kw):
+        temp_path.write_text("", encoding="utf-8")
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("onomedit.core.editor.launch_and_wait", clear_edit)
+        outcome = RenamePipeline(cfg).run_editor_mode([str(source)])
+
+    assert outcome.result.success == [(str(source), str(tmp_path / "photo"))]
+    assert (tmp_path / "photo").read_text(encoding="utf-8") == "img"

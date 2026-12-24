@@ -38,6 +38,7 @@ class AbsoluteMove:
     occupant: Identity | None
     skipped: bool
     case_only: bool
+    is_dir: bool = False
 
     @property
     def key(self) -> str:
@@ -115,7 +116,9 @@ def build_absolute_moves(
         except OSError as exc:
             raise ValueError(row_error(line, old, target, exc)) from exc
 
-        move = AbsoluteMove(line, source, target, parent, occupant, skipped, case_only)
+        move = AbsoluteMove(
+            line, source, target, parent, occupant, skipped, case_only, is_dir=item.is_dir
+        )
         moves.append(move)
         source_ancestors.update(source.parent.ancestors())
         if not skipped:
@@ -286,7 +289,7 @@ class AbsoluteRenamer:
             if has_dependency:
                 raise OSError(tr("待移动的目标占用项已变化: {path}", path=candidate))
             number += 1
-            candidate = str(safename.numbered_path(target, number))
+            candidate = str(safename.numbered_path(target, number, is_dir=move.is_dir))
 
     def _record_failure(
         self, move: AbsoluteMove, error: Exception, temp: str | None = None

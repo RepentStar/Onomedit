@@ -8,6 +8,7 @@ import os
 import posixpath
 import re
 import stat
+import sys
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,6 +26,49 @@ _WINDOWS_DEVICES = (
     | {"CONIN$", "CONOUT$"}
     | {prefix + digit for prefix in ("COM", "LPT") for digit in "¹²³"}
 )
+_DARWIN_PC_CASE_SENSITIVE = 11
+_VOLUME_CASE_INSENSITIVE: dict[int, bool] = {}
+
+
+def is_case_insensitive_volume(path: str) -> bool:
+    """Return whether ``path`` resides on a case-insensitive filesystem volume."""
+    if os.name == "nt":
+        return True
+    if sys.platform != "darwin":
+        return False
+    probe = os.path.abspath(path)
+    while True:
+        try:
+            st = os.stat(probe)
+            break
+        except OSError:
+            parent = os.path.dirname(probe)
+            if parent == probe:
+                return False
+            probe = parent
+    cached = _VOLUME_CASE_INSENSITIVE.get(st.st_dev)
+    if cached is not None:
+        return cached
+    try:
+        names = getattr(os, "pathconf_names", {})
+        conf_name: str | int = (
+            "_PC_CASE_SENSITIVE"
+            if "_PC_CASE_SENSITIVE" in names
+            else _DARWIN_PC_CASE_SENSITIVE
+        )
+        insensitive = os.pathconf(probe, conf_name) == 0
+    except (AttributeError, OSError, ValueError):
+        insensitive = False
+    _VOLUME_CASE_INSENSITIVE[st.st_dev] = insensitive
+    return insensitive
+
+
+def path_case_key(path: str) -> str:
+    """Return a volume-aware case-normalized path key."""
+    normalized = os.path.normcase(path)
+    if sys.platform == "darwin" and is_case_insensitive_volume(path):
+        return unicodedata.normalize("NFC", normalized).casefold()
+    return normalized
 
 
 def row_error(line: int, source: str, target: str, error: Exception | str) -> str:
@@ -215,14 +259,21 @@ class ParentState:
 
     @property
     def key(self) -> str:
-        return os.path.normcase(self.resolved)
+        return path_case_key(self.resolved)
 
     @property
     def device(self) -> int:
         return self.existing[-1].directory.device
 
     def child_key(self, path: str) -> str:
-        return os.path.join(self.key, os.path.normcase(os.path.basename(path)))
+        name = os.path.basename(path)
+        if os.name == "nt":
+            name_key = os.path.normcase(name)
+        elif sys.platform == "darwin" and is_case_insensitive_volume(self.resolved):
+            name_key = unicodedata.normalize("NFC", name).casefold()
+        else:
+            name_key = name
+        return os.path.join(self.key, name_key)
 
     def ancestors(self) -> set[str]:
         keys = ancestor_keys(self.key) | self.aliases | {self.key}
@@ -251,7 +302,7 @@ def inspect_parent(parent: str) -> ParentState:
             directory = _identity(os.stat(current))
             if index:
                 previous = os.path.realpath(existing[-1].path, strict=True)
-                aliases.add(os.path.normcase(os.path.join(previous, part)))
+                aliases.add(path_case_key(os.path.join(previous, part)))
         if directory.kind != stat.S_IFDIR:
             raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), current)
         existing.append(DirectoryEntry(current, link, directory))

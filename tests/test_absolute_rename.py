@@ -886,3 +886,18 @@ def test_unserializable_source_stops_before_editor(tmp_path, cfg, monkeypatch, n
     with pytest.raises(PipelineError, match="第 1 行"):
         RenamePipeline(cfg, absolute=True).run_editor_mode([str(source)])
     assert not config.log_dir().exists()
+
+
+def test_absolute_rename_numbers_colliding_dotted_directory(tmp_path, cfg, edit):
+    src = tmp_path / "src"
+    existing = tmp_path / "v1.2"
+    src.mkdir()
+    existing.mkdir()
+    write(src / "file.txt", "data")
+    edit(existing)
+
+    outcome = RenamePipeline(cfg, absolute=True).run_editor_mode([str(src)])
+
+    assert outcome.result.failed == []
+    assert outcome.result.success == [(str(src), str(tmp_path / "v1.2 (1)"))]
+    assert (tmp_path / "v1.2 (1)" / "file.txt").read_text(encoding="utf-8") == "data"

@@ -221,3 +221,100 @@ def test_undo_atomic_save_failure_preserves_previous_state(logger, monkeypatch):
 def test_undo_schema_rejects_invalid_state(state):
     with pytest.raises(ValueError):
         parse_state(json.dumps(state).encode("utf-8"))
+
+
+def test_undo_first_save_failure_never_leaves_zero_byte_undo_json(logger, monkeypatch):
+    from onomedit.core.undo import UndoState
+
+    def fail_replace(*_args):
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+    with pytest.raises(OSError, match="replace failed"):
+        logger.undo.save(UndoState())
+
+    assert not logger.undo_path.exists()
+    assert list(logger.log_dir.glob(".onomedit-undo-*")) == []
+
+    monkeypatch.undo()
+    logger.begin_session()
+    logger.record("a.txt", "b.txt")
+    assert logger.read_last() == [("a.txt", "b.txt")]
+
+
+@pytest.mark.parametrize(
+    "filename",
+    ["undo.json", "last.log", "history.log", "identity.jsonl", "operation.lock"],
+)
+def test_log_operations_reject_symlink_targets(tmp_path, monkeypatch, filename):
+    import stat as stat_mod
+    from types import SimpleNamespace
+    from onomedit.core import undo as undo_mod
+
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    target = log_dir / filename
+    target.write_text("placeholder", encoding="utf-8")
+    real_lstat = os.lstat
+
+    def fake_lstat(path, *args, **kwargs):
+        if Path(path) == target:
+            return SimpleNamespace(st_mode=stat_mod.S_IFLNK | 0o777, st_reparse_tag=0)
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(undo_mod.os, "lstat", fake_lstat)
+    log = RenameLogger(log_dir)
+
+    with pytest.raises((OSError, ValueError)):
+        if filename == "undo.json":
+            log.undo.read_bytes()
+        elif filename == "operation.lock":
+            with log.operation_lock():
+                pass
+        elif filename == "last.log":
+            log.read_last()
+        elif filename == "history.log":
+            log.read_history()
+        else:
+            log.read_identities([])
+
+    with pytest.raises(OSError):
+        if filename == "undo.json":
+            log.undo.save(undo_mod.UndoState())
+        elif filename == "operation.lock":
+            with log.operation_lock():
+                pass
+        else:
+            log._append(target, "line\n")
+
+
+def test_legacy_history_imported_into_undo_before_rotation(tmp_path, monkeypatch):
+    import onomedit.core.logger as logger_mod
+    from onomedit.core.pipeline import restore
+
+    monkeypatch.setattr(logger_mod, "ROTATE_BYTES", 10)
+    log = RenameLogger(tmp_path / "logs")
+    log.log_dir.mkdir()
+    old1, new1 = tmp_path / "old1.txt", tmp_path / "new1.txt"
+    old2, new2 = tmp_path / "old2.txt", tmp_path / "new2.txt"
+    old3, new3 = tmp_path / "old3.txt", tmp_path / "new3.txt"
+    new1.write_text("one", encoding="utf-8")
+    new2.write_text("two", encoding="utf-8")
+    new3.write_text("three", encoding="utf-8")
+
+    # Legacy pre-undo.json state: history.log > ROTATE_BYTES, no undo.json.
+    log.history_path.write_text(
+        f"{old1}<-->{new1}\n{old2}<-->{new2}\n", encoding="utf-8"
+    )
+    log.last_path.write_text(f"{old2}<-->{new2}\n", encoding="utf-8")
+
+    # Direct record triggers rotation on first upgrade run.
+    log.record(str(old3), str(new3))
+
+    assert (log.log_dir / "history.1.log").exists()
+    assert log.undo_path.exists()
+    result = restore(log, all_history=True)
+    assert not result.failed
+    assert old1.read_text(encoding="utf-8") == "one"
+    assert old2.read_text(encoding="utf-8") == "two"
+    assert old3.read_text(encoding="utf-8") == "three"

@@ -509,3 +509,51 @@ def test_legacy_envvars_config_is_load_only_and_never_expands(tmp_path, legacy_s
     )
     assert not outcome.template_detected
     assert outcome.pairs == ((str(source), str(tmp_path / "_n_1;3;1;-_clip_.jpg")),)
+
+
+def test_cross_scope_stem_template_rule_expands_in_ext_mode(tmp_path):
+    parent = tmp_path / "archive-${unknown()}-$$"
+    parent.mkdir()
+    source = _source(parent, "photo.jpg")
+    cfg = _config(
+        tmp_path,
+        path_type="ext",
+        auto_rules=[
+            Rule(scope="stem", kind="replace", find="photo", replace="${upper(stem)}")
+        ],
+    )
+
+    outcome = RenamePipeline(cfg).plan_editor_mode([str(source)], edited_lines=[".png"])
+
+    assert outcome.template_detected is True
+    assert outcome.pairs == ((str(source), str(parent / "PHOTO.png")),)
+
+
+def test_cross_scope_template_cannot_introduce_path_separators(tmp_path):
+    source = _source(tmp_path, "photo.jpg")
+    cfg = _config(
+        tmp_path,
+        path_type="stem",
+        auto_rules=[
+            Rule(scope="ext", kind="replace", find=".jpg", replace="${clipboard()}")
+        ],
+    )
+
+    with pytest.raises(PipelineError):
+        RenamePipeline(cfg, clipboard_text="/sub/evil").plan_editor_mode(
+            [str(source)], edited_lines=["photo"]
+        )
+
+
+def test_frozen_template_plan_numbers_colliding_dotted_directory(tmp_path):
+    src = tmp_path / "src"
+    existing = tmp_path / "v1.2"
+    src.mkdir()
+    existing.mkdir()
+    cfg = _config(tmp_path, path_type="stem", expand_subdirs=False)
+
+    outcome = RenamePipeline(cfg).plan_editor_mode(
+        [str(src)], edited_lines=['${"v1.2"}']
+    )
+
+    assert outcome.template_plan.actual_targets == (str(tmp_path / "v1.2 (1)"),)

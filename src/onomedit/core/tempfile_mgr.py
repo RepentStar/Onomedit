@@ -40,11 +40,17 @@ def write_items(
 
 
 def read_lines(
-    path: str | os.PathLike, expected_count: int, *, absolute: bool = False
+    path: str | os.PathLike,
+    expected_count: int,
+    *,
+    absolute: bool = False,
+    path_type: str | None = None,
 ) -> list[str]:
     """读回临时文件并校验行数；不一致抛 LineCountError。"""
     with open(path, "r", encoding="utf-8-sig", newline="" if absolute else None) as f:
         data = f.read()
+    if data == "" and expected_count == 1 and path_type == "ext":
+        return [""]
     # Keep Unicode line separators inside each field for path validation.
     records = data.split("\n")
     lines = [line.removesuffix("\r") for line in records[:-1]]

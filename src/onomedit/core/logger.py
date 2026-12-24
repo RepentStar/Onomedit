@@ -18,6 +18,9 @@ from onomedit.core.undo import (
     UndoSession,
     UndoState,
     UndoStore,
+    check_log_dir,
+    check_log_path,
+    open_log_file,
     parse_state,
     read_optional,
     valid_identity,
@@ -98,6 +101,8 @@ class RenameLogger:
                     if session is not None:
                         state.cursor = session.id
                         self.undo.save(state)
+            check_log_dir(self.log_dir)
+            check_log_path(self.last_path)
             self.last_path.write_text("", encoding="utf-8")
             if undo_bytes is not None or state.cursor != "Last":
                 state.cursor = "Last"
@@ -395,15 +400,41 @@ class RenameLogger:
         return [parse_line(line) for line in lines if line != "\n"]
 
     def _append(self, path: Path, text: str) -> None:
-        with open(path, "a", encoding="utf-8") as f:
+        check_log_dir(path.parent)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open_log_file(path, "a", encoding="utf-8") as f:
             f.write(text)
 
+    def _import_legacy_before_rotate(self) -> None:
+        """Import legacy history into undo.json before rotating history.log."""
+        with self.operation_lock():
+            if self.undo.read_bytes() is not None:
+                return
+            history = self._parse_pairs(read_optional(self.history_path))
+            if not history:
+                return
+            last_pairs = self._parse_pairs(read_optional(self.last_path))
+            identity_bytes = self._read_identity_bytes()
+            state = UndoState()
+            prefix_size = len(history) - len(last_pairs)
+            if last_pairs and prefix_size >= 0 and history[prefix_size:] == last_pairs:
+                if prefix_size > 0:
+                    entries = self._entries(history, identity_bytes)
+                    self._append_session(state, entries[:prefix_size])
+            else:
+                entries = self._entries(history, identity_bytes)
+                self._append_session(state, entries)
+            state.cursor = "Last"
+            self.undo.save(state)
+
     def _append_history(self, line: str) -> None:
+        check_log_dir(self.log_dir)
         self.log_dir.mkdir(parents=True, exist_ok=True)
         if (
-            self.history_path.exists()
+            check_log_path(self.history_path)
             and self.history_path.stat().st_size > ROTATE_BYTES
         ):
+            self._import_legacy_before_rotate()
             self._rotate()
         self._append(self.history_path, line)
 
@@ -419,11 +450,11 @@ class RenameLogger:
 
     @staticmethod
     def _read_pairs(path: Path) -> list[tuple[str, str]]:
-        if not path.exists():
+        if not check_log_path(path):
             return []
         pairs: list[tuple[str, str]] = []
         try:
-            with open(path, "r", encoding="utf-8") as f:
+            with open_log_file(path, "r", encoding="utf-8") as f:
                 for line in f:
                     line = line.rstrip("\n")
                     if not line:

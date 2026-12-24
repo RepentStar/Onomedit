@@ -278,3 +278,27 @@ def test_replace_with_empty_find_checks_expansion_size():
              {"value": "a" * 1000, "find": "", "replacement": "b" * 1000}.items()}
     with pytest.raises(FunctionError, match="limit"):
         convert_text("replace", [], named, FixedRandom(), context(project()), project(), {})
+
+
+@pytest.mark.parametrize("bad", ["%", "abc%", "%2", "%ZZ", "%+1", "% 1", "%1g"])
+def test_urldecode_rejects_invalid_percent_escapes(bad):
+    with pytest.raises(TemplateError, match="invalid URL escape"):
+        compile_batch([f'${{urldecode("{bad}")}}'], context(project())).evaluate()
+
+
+@pytest.mark.parametrize("bad", ["%FF", "%C3%28", "%ED%A0%80"])
+def test_urldecode_rejects_non_utf8_bytes(bad):
+    with pytest.raises(TemplateError, match="URL escape is not UTF-8"):
+        compile_batch([f'${{urldecode("{bad}")}}'], context(project())).evaluate()
+
+
+def test_urldecode_decodes_valid_utf8_and_leaves_legacy_transform_permissive():
+    from onomedit.utils.transforms import urldecode as legacy_urldecode
+
+    batch = compile_batch(
+        ['${urldecode("中文%20%E4%B8%AD%2f%2F")}'], context(project())
+    )
+    assert batch.evaluate() == ["中文 中//"]
+    # Legacy auto-rule transform remains permissive.
+    assert legacy_urldecode("%ZZ") == "%ZZ"
+    assert legacy_urldecode("100%") == "100%"
