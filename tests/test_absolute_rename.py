@@ -395,7 +395,7 @@ def test_exchange_and_chain_stage_only_moving_dependencies(
         list(map(str, (a, b, c, d, e)))
     )
     assert outcome.result.success == list(
-        zip(map(str, (a, b, c, d)), map(str, (b, a, d, f)))
+        zip(map(str, (a, b, d, c)), map(str, (b, a, f, d)))
     )
     assert outcome.result.skipped == [str(e)]
     assert {
@@ -716,7 +716,9 @@ def test_failed_staged_move_recovers_or_reports_actual_location(
     native = pathitem.rename_no_replace
 
     def fail(old, new):
-        if new == str(dest) or (not blocked and old == str(a) and new == str(b)):
+        if new == str(dest):
+            if blocked:
+                write(b, "RACER")
             raise PermissionError(errno.EACCES, "injected failure")
         native(old, new)
 
@@ -724,18 +726,17 @@ def test_failed_staged_move_recovers_or_reports_actual_location(
     result = RenamePipeline(cfg, absolute=True).run_editor_mode([str(a), str(b)]).result
     temps = list(tmp_path.glob(".__onomedit_tmp_*"))
     log = RenameLogger(config.log_dir())
+    assert log.read_last() == []
+    assert a.read_text(encoding="utf-8") == "A"
     if blocked:
         (recovery,) = temps
         assert recovery.read_text(encoding="utf-8") == "B"
-        assert b.read_text(encoding="utf-8") == "A"
+        assert b.read_text(encoding="utf-8") == "RACER"
         assert str(recovery) in result.failed[0][2]
         assert str(recovery) in log.error_path.read_text(encoding="utf-8")
-        assert log.read_last() == [(str(a), str(b))]
     else:
         assert temps == []
-        assert log.read_last() == []
         assert b.read_text(encoding="utf-8") == "B"
-        assert a.read_text(encoding="utf-8") == "A"
 
 
 def test_source_replacement_during_edit_stops_before_session(tmp_path, cfg, edit):
@@ -806,11 +807,13 @@ def test_staged_source_alias_swap_reports_physical_recovery_path(
         .run_editor_mode([str(source), str(alias / "b")])
         .result
     )
-    assert result.success == [(str(source), str(original))]
+    assert result.success == []
+    assert len(result.failed) == 2
     (recovery,) = real.glob(".__onomedit_tmp_*")
     assert recovery.read_text(encoding="utf-8") == "B"
     assert str(recovery.resolve()) in result.failed[0][2]
-    assert original.read_text(encoding="utf-8") == "A"
+    assert source.read_text(encoding="utf-8") == "A"
+    assert not original.exists()
     assert not dest.exists()
 
 
@@ -901,3 +904,121 @@ def test_absolute_rename_numbers_colliding_dotted_directory(tmp_path, cfg, edit)
     assert outcome.result.failed == []
     assert outcome.result.success == [(str(src), str(tmp_path / "v1.2 (1)"))]
     assert (tmp_path / "v1.2 (1)" / "file.txt").read_text(encoding="utf-8") == "data"
+
+
+@pytest.mark.parametrize("fail_step", ["tail", "middle"])
+def test_absolute_mid_chain_placement_failure_rolls_back_without_stranding_temps(
+    tmp_path, cfg, edit, monkeypatch, fail_step
+):
+    a = write(tmp_path / "a.txt", "A")
+    b = write(tmp_path / "b.txt", "B")
+    c = write(tmp_path / "c.txt", "C")
+    d = tmp_path / "d.txt"
+    edit(b, c, d)
+    native = pathitem.rename_no_replace
+    failing_target = str(d) if fail_step == "tail" else str(c)
+
+    def fail_on_target(old, new):
+        if new == failing_target:
+            raise PermissionError(errno.EACCES, "injected chain failure")
+        native(old, new)
+
+    monkeypatch.setattr(pathitem, "rename_no_replace", fail_on_target)
+    result = (
+        RenamePipeline(cfg, absolute=True)
+        .run_editor_mode([str(a), str(b), str(c)])
+        .result
+    )
+
+    assert list(tmp_path.glob(".__onomedit_tmp_*")) == []
+    assert a.read_text(encoding="utf-8") == "A"
+    assert b.read_text(encoding="utf-8") == "B"
+    if fail_step == "tail":
+        assert result.success == []
+        assert len(result.failed) == 3
+        assert c.read_text(encoding="utf-8") == "C"
+        assert not d.exists()
+        assert RenameLogger(config.log_dir()).read_last() == []
+    else:
+        assert result.success == [(str(c), str(d))]
+        assert len(result.failed) == 2
+        assert not c.exists()
+        assert d.read_text(encoding="utf-8") == "C"
+        assert RenameLogger(config.log_dir()).read_last() == [(str(c), str(d))]
+
+
+@pytest.mark.parametrize(
+    ("names", "fail_target_name"),
+    [
+        (("a.txt", "b.txt"), "a.txt"),
+        (("a.txt", "b.txt", "c.txt"), "c.txt"),
+        (("a.txt", "b.txt", "c.txt"), "a.txt"),
+    ],
+)
+def test_absolute_mid_cycle_placement_failure_rolls_back_entire_cycle(
+    tmp_path, cfg, edit, monkeypatch, names, fail_target_name
+):
+    files = [write(tmp_path / name, name.upper()) for name in names]
+    rotated = [*files[1:], files[0]]
+    edit(*rotated)
+    native = pathitem.rename_no_replace
+    failing_target = str(tmp_path / fail_target_name)
+    injected = False
+
+    def fail_mid_cycle(old, new):
+        nonlocal injected
+        if (
+            not injected
+            and Path(old).name.startswith(".__onomedit_tmp_")
+            and new == failing_target
+        ):
+            injected = True
+            raise PermissionError(errno.EACCES, "injected cycle failure")
+        native(old, new)
+
+    monkeypatch.setattr(pathitem, "rename_no_replace", fail_mid_cycle)
+    result = (
+        RenamePipeline(cfg, absolute=True)
+        .run_editor_mode([str(path) for path in files])
+        .result
+    )
+
+    assert result.success == []
+    assert len(result.failed) == len(files)
+    assert list(tmp_path.glob(".__onomedit_tmp_*")) == []
+    assert RenameLogger(config.log_dir()).read_last() == []
+    for path, name in zip(files, names, strict=True):
+        assert path.read_text(encoding="utf-8") == name.upper()
+
+
+def test_absolute_cycle_precheck_failure_rolls_back_entire_cycle(
+    tmp_path, cfg, edit, monkeypatch
+):
+    a = write(tmp_path / "a.txt", "A")
+    b = write(tmp_path / "b.txt", "B")
+    edit(b, a)
+    native = pathitem.rename_no_replace
+    staged_count = 0
+
+    def inject_racer_after_staging(old, new):
+        nonlocal staged_count
+        native(old, new)
+        if Path(new).name.startswith(".__onomedit_tmp_"):
+            staged_count += 1
+            if staged_count == 2:
+                # External arrival at `a` after both members are staged:
+                # precheck should fail before placing either member.
+                write(tmp_path / "racer.tmp", "RACER")
+                (tmp_path / "racer.tmp").rename(a)
+
+    monkeypatch.setattr(pathitem, "rename_no_replace", inject_racer_after_staging)
+    result = RenamePipeline(cfg, absolute=True).run_editor_mode([str(a), str(b)]).result
+
+    assert result.success == []
+    assert len(result.failed) == 2
+    assert a.read_text(encoding="utf-8") == "RACER"
+    assert b.read_text(encoding="utf-8") == "B"
+    # `b` rolled back cleanly; `a` could not overwrite RACER and reports its temp recovery path.
+    (recovery,) = tmp_path.glob(".__onomedit_tmp_*")
+    assert recovery.read_text(encoding="utf-8") == "A"
+    assert str(recovery) in result.failed[0][2]

@@ -1520,3 +1520,96 @@ def test_read_lines_allows_empty_file_for_single_ext_mode(tmp_path, isolated_con
 
     assert outcome.result.success == [(str(source), str(tmp_path / "photo"))]
     assert (tmp_path / "photo").read_text(encoding="utf-8") == "img"
+
+
+@pytest.mark.parametrize(
+    "bad_name",
+    ["", ".", "..", "sub/", "/"]
+    + (["sub\\", "\\"] if os.altsep else []),
+)
+def test_unsanitized_name_mode_rejects_empty_dot_and_trailing_separator(
+    tmp_path, bad_name
+):
+    source = tmp_path / "photo.jpg"
+    source.write_text("x", encoding="utf-8")
+    cfg = _cfg(tmp_path, open_editor=False, path_type="name")
+    cfg.safety.sanitize = False
+
+    with pytest.raises(PipelineError, match="目标文件名不能为空或指向目录"):
+        RenamePipeline(cfg).plan_editor_mode([str(source)], edited_lines=[bad_name])
+    assert source.exists()
+
+
+@pytest.mark.parametrize(
+    "bad_stem",
+    ["", ".", "..", "sub/", "/"]
+    + (["sub\\", "\\"] if os.altsep else []),
+)
+@pytest.mark.parametrize("is_dir", [False, True])
+def test_unsanitized_stem_mode_rejects_empty_dot_and_trailing_separator(
+    tmp_path, bad_stem, is_dir
+):
+    source = tmp_path / ("folder" if is_dir else "Makefile")
+    if is_dir:
+        source.mkdir()
+    else:
+        source.write_text("x", encoding="utf-8")
+    cfg = _cfg(tmp_path, open_editor=False, expand_subdirs=False, path_type="stem")
+    cfg.safety.sanitize = False
+
+    with pytest.raises(PipelineError, match="目标文件名不能为空或指向目录"):
+        RenamePipeline(cfg).plan_editor_mode([str(source)], edited_lines=[bad_stem])
+    assert source.exists()
+
+
+@pytest.mark.parametrize(
+    "bad_ext",
+    ["/", ".txt/"] + (["\\", ".txt\\"] if os.altsep else []),
+)
+def test_unsanitized_ext_mode_rejects_trailing_separator_but_allows_clearing_ext(
+    tmp_path, bad_ext
+):
+    source = tmp_path / "photo.jpg"
+    source.write_text("x", encoding="utf-8")
+    cfg = _cfg(tmp_path, open_editor=False, path_type="ext")
+    cfg.safety.sanitize = False
+
+    with pytest.raises(PipelineError, match="目标文件名不能为空或指向目录"):
+        RenamePipeline(cfg).plan_editor_mode([str(source)], edited_lines=[bad_ext])
+
+    outcome = RenamePipeline(cfg).plan_editor_mode([str(source)], edited_lines=[""])
+    assert outcome.pairs == ((str(source), str(tmp_path / "photo")),)
+
+
+def test_unsanitized_full_mode_rejects_empty_target(tmp_path):
+    source = tmp_path / "photo.jpg"
+    source.write_text("x", encoding="utf-8")
+    cfg = _cfg(tmp_path, open_editor=False, path_type="full")
+    cfg.safety.sanitize = False
+
+    with pytest.raises(PipelineError, match="目标路径不能为空"):
+        RenamePipeline(cfg).plan_editor_mode([str(source)], edited_lines=[""])
+    assert source.exists()
+
+
+@pytest.mark.parametrize(
+    ("template_expr", "pattern"),
+    [
+        ('${""}', "cannot be empty"),
+        ('${"."}', "目标文件名不能为空或指向目录"),
+        ('${".."}', "目标文件名不能为空或指向目录"),
+    ],
+)
+def test_unsanitized_template_name_mode_rejects_empty_and_dot_targets(
+    tmp_path, template_expr, pattern
+):
+    source = tmp_path / "photo.jpg"
+    source.write_text("x", encoding="utf-8")
+    cfg = _cfg(tmp_path, open_editor=False, path_type="name")
+    cfg.safety.sanitize = False
+
+    with pytest.raises(PipelineError, match=pattern):
+        RenamePipeline(cfg).plan_editor_mode(
+            [str(source)], edited_lines=[template_expr]
+        )
+    assert source.exists()

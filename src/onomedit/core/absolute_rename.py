@@ -152,52 +152,210 @@ class AbsoluteRenamer:
         self._tmp_seq = 0
 
     def run(self, moves: list[AbsoluteMove]) -> RenameResult:
-        moving = {move.source.key: move for move in moves if not move.skipped}
-        dependencies = {}
-        for move in moving.values():
-            occupant = move if move.case_only else moving.get(move.key)
-            if occupant is not None and move.occupant == occupant.source.identity:
-                dependencies[move.line] = occupant.line
-        staged_lines = set(dependencies.values())
-        staged = {}
-        failed = set()
+        moving = {
+            move.source.key: index
+            for index, move in enumerate(moves)
+            if not move.skipped
+        }
+        dependencies: list[int | None] = []
+        for index, move in enumerate(moves):
+            if move.skipped:
+                dependencies.append(None)
+                continue
+            occupant_index = index if move.case_only else moving.get(move.key)
+            if (
+                occupant_index is not None
+                and move.occupant == moves[occupant_index].source.identity
+            ):
+                dependencies.append(occupant_index)
+            else:
+                dependencies.append(None)
+
+        staged_indices = {dep for dep in dependencies if dep is not None}
+        staged: dict[int, str] = {}
+        stage_failures: set[int] = set()
         for move in moves:
             self._reserved.update(
                 move.parent.ancestors() | move.source.parent.ancestors()
             )
             self._reserved.update((move.key, move.source.key))
 
-        for move in moving.values():
-            if move.line in staged_lines:
+        for index, move in enumerate(moves):
+            if index in staged_indices:
                 try:
-                    staged[move.line] = self._stage(move)
+                    staged[index] = self._stage(move)
                 except (OSError, ValueError) as exc:
-                    failed.add(move.line)
+                    stage_failures.add(index)
                     self._record_failure(move, exc)
 
-        for move in moves:
-            if move.skipped:
-                self.result.skipped.append(move.source.path)
-            elif move.line not in failed:
-                temp = staged.get(move.line)
-                try:
-                    dependency = dependencies.get(move.line)
-                    if dependency in failed:
-                        raise OSError(tr("待移动的目标占用项暂存失败"))
-                    landed = self._place(
-                        move, temp or move.source.path, dependency is not None
+        done = [False] * len(moves)
+        failed_dependencies = set(stage_failures)
+
+        for start in range(len(moves)):
+            if done[start]:
+                continue
+            if moves[start].skipped:
+                done[start] = True
+                self.result.skipped.append(moves[start].source.path)
+                continue
+            if start in stage_failures:
+                done[start] = True
+                continue
+
+            chain: list[int] = []
+            visited: dict[int, int] = {}
+            current: int | None = start
+            cycle_start: int | None = None
+            while (
+                current is not None
+                and not done[current]
+                and not moves[current].skipped
+                and current not in stage_failures
+            ):
+                if current in visited:
+                    cycle_start = visited[current]
+                    break
+                visited[current] = len(chain)
+                chain.append(current)
+                current = dependencies[current]
+
+            if cycle_start is not None:
+                cycle = chain[cycle_start:]
+                for idx in cycle:
+                    done[idx] = True
+                self._run_cycle(cycle, moves, staged, failed_dependencies)
+                for idx in reversed(chain[:cycle_start]):
+                    done[idx] = True
+                    self._run_single(
+                        idx, moves, dependencies, staged, failed_dependencies
                     )
-                except (OSError, ValueError) as exc:
-                    self._record_failure(move, exc, temp)
-                else:
-                    self.result.success.append((move.source.path, landed))
-                    try:
-                        self.log.record(move.source.path, landed)
-                    except OSError as exc:
-                        self.result.log_errors.append(
-                            f"{move.source.path} -> {landed}: {exc}"
-                        )
+            else:
+                for idx in reversed(chain):
+                    done[idx] = True
+                    self._run_single(
+                        idx, moves, dependencies, staged, failed_dependencies
+                    )
         return self.result
+
+    def _run_single(
+        self,
+        index: int,
+        moves: list[AbsoluteMove],
+        dependencies: list[int | None],
+        staged: dict[int, str],
+        failed_dependencies: set[int],
+    ) -> None:
+        move = moves[index]
+        temp = staged.pop(index, None)
+        dependency = dependencies[index]
+        try:
+            if dependency is not None and dependency in failed_dependencies:
+                raise OSError(tr("待移动的目标占用项暂存或放置失败"))
+            landed = self._place(
+                move, temp or move.source.path, dependency is not None
+            )
+        except (OSError, ValueError) as exc:
+            failed_dependencies.add(index)
+            self._record_failure(move, exc, temp)
+        else:
+            self._record_success(move, landed)
+
+    def _run_cycle(
+        self,
+        cycle: list[int],
+        moves: list[AbsoluteMove],
+        staged: dict[int, str],
+        failed_dependencies: set[int],
+    ) -> None:
+        temps = [(idx, staged.pop(idx)) for idx in cycle]
+
+        # Pre-validate every cycle member before placing any member so all source
+        # slots remain free for clean rollback if any member cannot be placed.
+        precheck_failure: tuple[int, Exception] | None = None
+        for idx, temp in temps:
+            move = moves[idx]
+            try:
+                self._check_parent(move.source.parent, move.source.path)
+                _require_source(move.source, temp)
+                self._check_parent(move.parent, move.target, create=True)
+                validate_target(move.target, final_name=True)
+                if entry_identity(move.target) is not None:
+                    raise OSError(
+                        tr("待移动的目标占用项已变化: {path}", path=move.target)
+                    )
+            except (OSError, ValueError) as exc:
+                precheck_failure = (idx, exc)
+                break
+
+        if precheck_failure is not None:
+            failed_idx, error = precheck_failure
+            for idx, temp in temps:
+                failed_dependencies.add(idx)
+                move = moves[idx]
+                exc: Exception = (
+                    error
+                    if idx == failed_idx
+                    else OSError(tr("交换环中其他项目验证失败，已回滚"))
+                )
+                self._record_failure(move, exc, temp)
+            return
+
+        placed: list[tuple[int, str, str]] = []
+        placement_failure: tuple[int, Exception] | None = None
+        for idx, temp in temps:
+            move = moves[idx]
+            try:
+                landed = self._place(move, temp, True)
+            except (OSError, ValueError) as exc:
+                placement_failure = (idx, exc)
+                break
+            placed.append((idx, landed, temp))
+
+        if placement_failure is not None:
+            failed_idx, error = placement_failure
+            # Move already-placed members back to their temporary paths first so
+            # all original source slots are free for full cycle rollback.
+            undo_errors: dict[int, str] = {}
+            for idx, landed, temp in reversed(placed):
+                move = moves[idx]
+                try:
+                    self._check_parent(move.parent, landed)
+                    _require_source(move.source, landed)
+                    self._check_parent(move.source.parent, move.source.path)
+                    pathitem.rename_no_replace(landed, temp)
+                except OSError as undo_exc:
+                    undo_errors[idx] = tr(
+                        "回滚已放置项失败，当前路径: {path}；{error}",
+                        path=landed,
+                        error=undo_exc,
+                    )
+            for idx, temp in temps:
+                failed_dependencies.add(idx)
+                move = moves[idx]
+                exc = (
+                    error
+                    if idx == failed_idx
+                    else OSError(tr("交换环中其他项目放置失败，已尝试回滚"))
+                )
+                if idx in undo_errors:
+                    self._record_failure(
+                        move,
+                        OSError(f"{exc}\n{undo_errors[idx]}"),
+                        temp=None,
+                    )
+                else:
+                    self._record_failure(move, exc, temp)
+            return
+
+        for idx, landed, _temp in placed:
+            self._record_success(moves[idx], landed)
+
+    def _record_success(self, move: AbsoluteMove, landed: str) -> None:
+        self.result.success.append((move.source.path, landed))
+        try:
+            self.log.record(move.source.path, landed)
+        except OSError as exc:
+            self.result.log_errors.append(f"{move.source.path} -> {landed}: {exc}")
 
     def _check_parent(
         self, parent: ParentState, path: str, *, create: bool = False

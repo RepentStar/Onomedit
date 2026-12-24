@@ -157,3 +157,71 @@ def test_async_refresh_discards_stale_generation_and_clear_cancels(tmp_path, mon
     for cb in callbacks:
         cb()
     assert window.listbox.items == []
+
+
+def test_async_refresh_exception_clears_in_flight_and_allows_retry(
+    tmp_path, monkeypatch
+):
+    import threading
+    import time
+
+    callbacks = []
+    started = threading.Event()
+    release = threading.Event()
+
+    class AsyncRoot:
+        def after(self, _delay, fn):
+            callbacks.append(fn)
+
+    window = _window(tmp_path, depth=1, respect_gitignore=False)
+    window.root = AsyncRoot()
+    window._status = type(
+        "Status",
+        (),
+        {"text": "", "configure": lambda self, **kw: setattr(self, "text", kw["text"])},
+    )()
+    window._refresh_gen = 0
+    window._refresh_in_flight = False
+
+    sample = tmp_path / "sample.txt"
+    sample.touch()
+
+    calls = {"n": 0}
+    real_collect = MainWindow._collect_display_items
+
+    def fail_once_then_succeed(self, paths, expand, depth, *, cfg=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            started.set()
+            release.wait(timeout=5)
+            raise RuntimeError("boom during collect")
+        return real_collect(self, paths, expand, depth, cfg=cfg)
+
+    monkeypatch.setattr(MainWindow, "_collect_display_items", fail_once_then_succeed)
+
+    assert window._refresh() == 1
+    assert started.wait(timeout=5)
+    assert window._refresh_in_flight is True
+    release.set()
+
+    deadline = time.monotonic() + 5
+    while len(callbacks) < 1 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(callbacks) == 1
+
+    callbacks.pop(0)()
+    assert window._refresh_in_flight is False
+    assert window._listed_depth is None
+    assert "boom during collect" in window._status.text
+
+    # A subsequent refresh must not remain stuck and should populate the listbox.
+    assert window._refresh(force=False) == 1
+    deadline = time.monotonic() + 5
+    while len(callbacks) < 1 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(callbacks) == 1
+
+    callbacks.pop(0)()
+    assert window._refresh_in_flight is False
+    assert window._listed_depth == 1
+    assert window.listbox.items == [str(sample)]

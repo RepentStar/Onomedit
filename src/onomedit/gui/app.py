@@ -261,9 +261,9 @@ class MainWindow:
         paths_snapshot = list(self.paths)
         expand = self.subdirs_var.get()
         if not use_async:
+            self._refresh_in_flight = False
             items = self._collect_display_items(paths_snapshot, expand, depth)
             self._apply_display_items(items, depth)
-            self._refresh_in_flight = False
             return depth
 
         self._listed_depth = None
@@ -271,20 +271,33 @@ class MainWindow:
         cfg_snapshot = copy.deepcopy(self.cfg)
 
         def worker() -> None:
-            items = self._collect_display_items(
-                paths_snapshot, expand, depth, cfg=cfg_snapshot
-            )
-
-            def apply() -> None:
-                if getattr(self, "_refresh_gen", 0) != gen:
-                    return
-                self._apply_display_items(items, depth)
-                self._refresh_in_flight = False
-
+            items: list[PathItem] | None = None
+            error: Exception | None = None
             try:
-                self._ui(apply)
-            except Exception:  # noqa: BLE001 - 窗口可能已销毁
-                pass
+                items = self._collect_display_items(
+                    paths_snapshot, expand, depth, cfg=cfg_snapshot
+                )
+            except Exception as exc:  # noqa: BLE001 - 避免后台线程异常导致刷新状态永久卡死
+                error = exc
+            finally:
+
+                def finish() -> None:
+                    if getattr(self, "_refresh_gen", 0) != gen:
+                        return
+                    self._refresh_in_flight = False
+                    if error is not None:
+                        if hasattr(self, "_status"):
+                            self._status.configure(
+                                text=tr("出错: {error}", error=error)
+                            )
+                        return
+                    if items is not None:
+                        self._apply_display_items(items, depth)
+
+                try:
+                    self._ui(finish)
+                except Exception:  # noqa: BLE001 - 窗口可能已销毁
+                    pass
 
         threading.Thread(target=worker, daemon=True).start()
         return depth

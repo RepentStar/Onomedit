@@ -828,6 +828,11 @@ class RenamePipeline:
                     full = value
                     if self.absolute and not self._template_detected:
                         validate_target(full)
+                    if not full and not (
+                        self._template_detected
+                        and self.cfg.path_type == pathitem.PATH_TYPE_FULL
+                    ):
+                        raise ValueError(tr("目标路径不能为空"))
                     full = self._sanitize_plan_target(full, item)
                     if self.absolute or (
                         self._template_detected
@@ -1122,6 +1127,17 @@ class RenamePipeline:
         combined = draft.stem + draft.ext
         return combined.replace("$", "$$"), pathitem.PATH_TYPE_NAME, 0, combined
 
+    @staticmethod
+    def _validate_unsanitized_name(name: str) -> str:
+        if (
+            not name
+            or name in (".", "..")
+            or name.endswith(os.sep)
+            or bool(os.altsep and name.endswith(os.altsep))
+        ):
+            raise ValueError(tr("目标文件名不能为空或指向目录"))
+        return name
+
     def _assemble_safe_name(
         self,
         item: PathItem,
@@ -1136,7 +1152,7 @@ class RenamePipeline:
             if has_expression and not item.is_dir and value == "":
                 raise ValueError(tr("展开后的主文件名不能为空"))
             if not sanitize:
-                return value + draft.ext
+                return self._validate_unsanitized_name(value + draft.ext)
             if item.is_dir:
                 cleaned = safename.sanitize_name(value)
                 return cleaned if cleaned else "_"
@@ -1149,7 +1165,7 @@ class RenamePipeline:
         if kind == pathitem.PATH_TYPE_EXT:
             combined = draft.stem + value
             if not sanitize:
-                return combined
+                return self._validate_unsanitized_name(combined)
             cleaned = safename.sanitize_name(combined)
             return cleaned if cleaned else "_"
         # kind == PATH_TYPE_NAME
@@ -1161,7 +1177,7 @@ class RenamePipeline:
         ):
             raise ValueError(tr("展开后的主文件名不能为空"))
         if not sanitize:
-            return value
+            return self._validate_unsanitized_name(value)
         cleaned = safename.sanitize_name(value)
         return cleaned if cleaned else "_"
 
