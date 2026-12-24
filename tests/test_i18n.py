@@ -86,11 +86,15 @@ def test_every_static_cli_tr_message_has_an_english_catalog_entry():
         "src/onomedit/cli.py",
         "src/onomedit/core/config.py",
         "src/onomedit/core/editor.py",
+        "src/onomedit/core/logger.py",
         "src/onomedit/core/absolute_path.py",
         "src/onomedit/core/absolute_rename.py",
         "src/onomedit/core/pipeline.py",
         "src/onomedit/core/tempfile_mgr.py",
         "src/onomedit/core/restore_report.py",
+        "src/onomedit/gui/app.py",
+        "src/onomedit/gui/listview.py",
+        "src/onomedit/gui/settings.py",
     )
     missing = []
     for module in modules:
@@ -106,4 +110,20 @@ def test_every_static_cli_tr_message_has_an_english_catalog_entry():
                 and node.args[0].value not in i18n._EN_US
             ):
                 missing.append(f"{module}:{node.lineno}: {node.args[0].value}")
-    assert not missing, f"Static CLI translation keys lack English entries: {missing}"
+    assert not missing, f"Static translation keys lack English entries: {missing}"
+
+
+@pytest.mark.parametrize(
+    "language, expected",
+    [
+        ("zh-CN", "无法解析日志行: 'bad-line'"),
+        ("en-US", "Cannot parse log line: 'bad-line'"),
+    ],
+)
+def test_logger_parse_line_error_is_localized(language, expected):
+    from onomedit.core.logger import parse_line
+
+    i18n.set_language(language)
+    with pytest.raises(ValueError) as exc:
+        parse_line("bad-line")
+    assert str(exc.value) == expected

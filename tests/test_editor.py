@@ -327,3 +327,158 @@ def test_completion_at_deadline_aborts(
             multi_tab=observation == "signature",
             timeout=1,
         )
+
+
+@pytest.mark.parametrize("platform_name", ["nt", "posix"])
+@pytest.mark.parametrize("bad_cmd", ['"unclosed', "'unclosed", 'code "arg'])
+def test_split_command_unclosed_quote_raises_editor_error(
+    monkeypatch, platform_name, bad_cmd
+):
+    monkeypatch.setattr(editor.os, "name", platform_name)
+    with pytest.raises(editor.EditorError):
+        editor.split_command(bad_cmd)
+
+
+def test_split_command_windows_handles_apostrophes_and_embedded_quotes(monkeypatch):
+    monkeypatch.setattr(editor.os, "name", "nt")
+    assert editor.split_command(r"C:\Users\O'Brien\editor.exe -w") == [
+        r"C:\Users\O'Brien\editor.exe",
+        "-w",
+    ]
+    assert editor.split_command(
+        r'''"C:\Users\O'Brien\editor.exe" --title="hello world"'''
+    ) == [
+        r"C:\Users\O'Brien\editor.exe",
+        "--title=hello world",
+    ]
+    assert editor.split_command(r'code "say \"hi\""') == ["code", 'say "hi"']
+    assert editor.split_command(r"'C:\Program Files\Nvim.CMD' 'exit'") == [
+        r"C:\Program Files\Nvim.CMD",
+        "exit",
+    ]
+
+
+def test_windows_batch_quoting_rejects_control_characters():
+    for bad in ("a\nb", "a\rb", "a\0b"):
+        with pytest.raises(editor.EditorError):
+            editor._quote_windows_batch_arg(bad)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows 专属：.cmd 安全参数传递与防注入")
+def test_windows_batch_editor_blocks_metacharacter_injection_and_handles_spaces(
+    tmp_path,
+):
+    tools_dir = tmp_path / "editor & tools"
+    tools_dir.mkdir()
+    batch = tools_dir / "fake editor.cmd"
+    batch.write_text("@echo off\r\necho saved>> %1\r\n", encoding="utf-8")
+
+    marker = tmp_path / "pwned"
+    safe_amp_dir = tmp_path / "dir & sub&part"
+    safe_amp_dir.mkdir()
+    p = _write(safe_amp_dir, "names & 1.txt")
+    sig = tempfile_mgr.signature(p)
+
+    editor.launch_and_wait(f'"{batch}"', p, sig, timeout=5)
+    assert tempfile_mgr.changed(sig, tempfile_mgr.signature(p))
+    assert not marker.exists()
+
+    fakeditor = Path(__file__).with_name("fakeditor.py")
+    wrapper = tools_dir / "wrap editor.cmd"
+    wrapper.write_text(
+        f'@echo off\r\n"{sys.executable}" "{fakeditor}" %*\r\n',
+        encoding="utf-8",
+    )
+    injected_value = f"ok&echo pwned>{marker}"
+    p2 = _write(safe_amp_dir, "names2.txt")
+    sig2 = tempfile_mgr.signature(p2)
+    editor.launch_and_wait(
+        f'"{wrapper}" set 1 "{injected_value}"', p2, sig2, timeout=5
+    )
+    assert p2.read_text(encoding="utf-8") == injected_value + "\n"
+    assert not marker.exists()
+
+
+def test_windows_bare_name_resolution_ignores_cwd_shadowing(tmp_path, monkeypatch):
+    cwd_dir = tmp_path / "cwd"
+    path_dir = tmp_path / "bin"
+    cwd_dir.mkdir()
+    path_dir.mkdir()
+    shadow = cwd_dir / "myedit.cmd"
+    real = path_dir / "myedit.cmd"
+    shadow.write_text("@echo off\r\n", encoding="utf-8")
+    real.write_text("@echo off\r\n", encoding="utf-8")
+
+    monkeypatch.chdir(cwd_dir)
+    monkeypatch.setattr(editor.os, "name", "nt")
+    monkeypatch.setenv("PATH", str(path_dir))
+    monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+
+    resolved, via_shell = editor._resolve_command(["myedit"])
+    assert Path(resolved) == real
+    assert via_shell is True
+
+    only_cwd = cwd_dir / "onlycwd.cmd"
+    only_cwd.write_text("@echo off\r\n", encoding="utf-8")
+    with pytest.raises(editor.EditorError):
+        editor._resolve_command(["onlycwd"])
+
+
+def test_poll_save_retries_transient_oserror_during_atomic_save(tmp_path, monkeypatch):
+    p = _write(tmp_path)
+    sig = tempfile_mgr.signature(p)
+    calls = {"n": 0}
+
+    def flaky_signature(_path):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise FileNotFoundError("atomic rename gap")
+        if calls["n"] == 2:
+            raise PermissionError("brief editor lock")
+        return (sig[0] + 1.0, sig[1] + 5)
+
+    monkeypatch.setattr(editor.tempfile_mgr, "signature", flaky_signature)
+    monkeypatch.setattr(editor.time, "sleep", lambda _s: None)
+    editor._poll_save(p, sig, time.monotonic() + 5.0, lambda _m: None)
+    assert calls["n"] == 3
+
+
+@pytest.mark.parametrize("wait_flag", ["-w", "--wait", "-W"])
+def test_explicit_wait_flag_returns_on_quick_exit_without_polling(
+    tmp_path, monkeypatch, wait_flag
+):
+    p = _write(tmp_path)
+    sig = tempfile_mgr.signature(p)
+    statuses = []
+    polled = []
+
+    def fake_popen(cmd, **_kwargs):
+        return SimpleNamespace(pid=0, poll=lambda: 0)
+
+    monkeypatch.setattr(editor, "_resolve_command", lambda args: (args[0], False))
+    monkeypatch.setattr(editor, "_focus_editor_window", lambda _pid: None)
+    monkeypatch.setattr(editor.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(
+        editor, "_poll_save", lambda *a, **kw: polled.append((a, kw))
+    )
+
+    editor.launch_and_wait(
+        f"code {wait_flag}",
+        p,
+        sig,
+        multi_tab=False,
+        timeout=1.0,
+        on_status=statuses.append,
+    )
+    assert polled == []
+    assert statuses == []
+
+    editor.launch_and_wait(
+        f"code {wait_flag}",
+        p,
+        sig,
+        multi_tab=True,
+        timeout=1.0,
+        on_status=statuses.append,
+    )
+    assert len(polled) == 1

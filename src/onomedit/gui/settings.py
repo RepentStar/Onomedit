@@ -261,6 +261,7 @@ class SettingsWindow(tk.Toplevel):
 
     def _reset(self) -> None:
         self.cfg = config_mod.default_config()
+        config_mod.ensure_default_editor(self.cfg)
         for dotted, var in self._vars.items():
             group, _, key = dotted.rpartition(".")
             obj = getattr(self.cfg, group) if group else self.cfg

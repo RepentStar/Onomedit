@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import threading
 import tkinter as tk
@@ -35,6 +36,8 @@ class MainWindow:
         self.paths: list[str] = []
         self._busy = False
         self._listed_depth: int | None = None
+        self._refresh_gen = 0
+        self._refresh_in_flight = False
         self._build()
         self._setup_dnd()
 
@@ -43,6 +46,8 @@ class MainWindow:
         icon_path = Path(__file__).with_name("assets") / "onomedit.png"
         self.root.iconphoto(True, tk.PhotoImage(master=self.root, file=str(icon_path)))
         self.root.geometry("780x560")
+        if hasattr(self.root, "protocol"):
+            self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
         main = ttk.Frame(self.root, padding=10)
         main.pack(fill="both", expand=True)
@@ -180,12 +185,51 @@ class MainWindow:
                 )
             )
 
+    def _on_close(self) -> None:
+        if getattr(self, "_busy", False):
+            self._status.configure(text=tr("操作进行中，请等待完成后再关闭窗口"))
+            return
+        self.root.destroy()
+
     def _clear(self) -> None:
+        self._refresh_gen = getattr(self, "_refresh_gen", 0) + 1
+        self._refresh_in_flight = False
+        self._listed_depth = None
         self.paths = []
         self.listbox.delete(0, "end")
         self._status.configure(text=tr("已清空"))
 
-    def _refresh(self, *, force: bool = True) -> int | None:
+    def _collect_display_items(
+        self, paths: list[str], expand: bool, depth: int, *, cfg=None
+    ) -> list[PathItem]:
+        active_cfg = cfg if cfg is not None else self.cfg
+        shown: list[str] = []
+        for p in paths:
+            if expand and os.path.isdir(p):
+                items = collection.expand_subdirs([PathItem(p)], depth)
+                shown.extend(it.full for it in items)
+            else:
+                shown.append(p)
+        items = [PathItem(p) for p in shown]
+        if active_cfg.respect_gitignore:
+            items = collection.filter_gitignored(items)
+        items = collection.apply_excludes(items, active_cfg.exclude)
+        items = collection.filter_overlapping_directories(
+            collection.dedupe_items(items)
+        )
+        return collection.sort_items(
+            items, active_cfg.sort_by, reverse=active_cfg.sort_reverse
+        )
+
+    def _apply_display_items(self, items: list[PathItem], depth: int) -> None:
+        self.listbox.delete(0, "end")
+        for it in items:
+            self.listbox.insert("end", it.full)
+        self._listed_depth = depth
+
+    def _refresh(
+        self, *, force: bool = True, async_mode: bool | None = None
+    ) -> int | None:
         """按「展开子文件夹」勾选与层级刷新列表显示，并应用配置的排序。
 
         返回当前使用的层级。输入无效时保留列表并提示修正。
@@ -194,40 +238,61 @@ class MainWindow:
             depth = int(self.depth_var.get())
             config_mod.validate_config_value("subdirs_depth", depth)
         except ValueError:
+            self._refresh_gen = getattr(self, "_refresh_gen", 0) + 1
+            self._refresh_in_flight = False
             self._listed_depth = None
-            self._status.configure(text=tr("展开层级必须是大于等于 0 的整数"))
+            if hasattr(self, "_status"):
+                self._status.configure(text=tr("展开层级必须是大于等于 0 的整数"))
             return None
-        if not force and depth == self._listed_depth:
+        if (
+            not force
+            and depth == self._listed_depth
+            and not getattr(self, "_refresh_in_flight", False)
+        ):
             return depth
 
-        self.listbox.delete(0, "end")
+        gen = getattr(self, "_refresh_gen", 0) + 1
+        self._refresh_gen = gen
+        if async_mode is None:
+            use_async = hasattr(self, "root") and hasattr(self.root, "after")
+        else:
+            use_async = async_mode
+
+        paths_snapshot = list(self.paths)
         expand = self.subdirs_var.get()
-        shown: list[str] = []
-        for p in self.paths:
-            if expand and os.path.isdir(p):
-                items = collection.expand_subdirs([PathItem(p)], depth)
-                shown.extend(it.full for it in items)
-            else:
-                shown.append(p)
-        items = [PathItem(p) for p in shown]
-        if self.cfg.respect_gitignore:
-            items = collection.filter_gitignored(items)
-        items = collection.apply_excludes(items, self.cfg.exclude)
-        items = collection.filter_overlapping_directories(
-            collection.dedupe_items(items)
-        )
-        items = collection.sort_items(
-            items, self.cfg.sort_by, reverse=self.cfg.sort_reverse
-        )
-        for it in items:
-            self.listbox.insert("end", it.full)
-        self._listed_depth = depth
+        if not use_async:
+            items = self._collect_display_items(paths_snapshot, expand, depth)
+            self._apply_display_items(items, depth)
+            self._refresh_in_flight = False
+            return depth
+
+        self._listed_depth = None
+        self._refresh_in_flight = True
+        cfg_snapshot = copy.deepcopy(self.cfg)
+
+        def worker() -> None:
+            items = self._collect_display_items(
+                paths_snapshot, expand, depth, cfg=cfg_snapshot
+            )
+
+            def apply() -> None:
+                if getattr(self, "_refresh_gen", 0) != gen:
+                    return
+                self._apply_display_items(items, depth)
+                self._refresh_in_flight = False
+
+            try:
+                self._ui(apply)
+            except Exception:  # noqa: BLE001 - 窗口可能已销毁
+                pass
+
+        threading.Thread(target=worker, daemon=True).start()
         return depth
 
     def _start(self, *, no_editor: bool = False, dry_run: bool = False) -> None:
         if self._busy:
             return
-        depth = self._refresh(force=False)
+        depth = self._refresh(force=False, async_mode=False)
         if depth is None:
             self.depth_spin.focus_set()
             return
@@ -246,6 +311,8 @@ class MainWindow:
             return
         if no_editor:
             cfg.open_editor = False
+        elif not dry_run:
+            cfg.open_editor = True
 
         self._busy = True
         self._status.configure(text=tr("后台线程：准备文件并等待编辑器…"))
@@ -370,11 +437,23 @@ class MainWindow:
             self.root.after(600, self.root.destroy)
 
     def _restore_last(self) -> None:
+        if getattr(self, "_busy", False):
+            return
         log = RenameLogger(config_mod.log_dir())
         try:
             snapshot = log.restore_snapshot()
             if not snapshot.entries:
                 self._status.configure(text=tr("没有可恢复的记录"))
+                return
+            if not messagebox.askyesno(
+                tr("恢复上次"),
+                tr(
+                    "本次将恢复 {count} 条记录，确认执行恢复？",
+                    count=len(snapshot.entries),
+                ),
+                parent=self.root,
+            ):
+                self._status.configure(text=tr("已取消恢复"))
                 return
             result = restore(log, snapshot=snapshot)
         except DuplicateTargetError as e:
@@ -396,6 +475,8 @@ class MainWindow:
 
     def _clear_history(self) -> None:
         """Confirm and clear rename history and its restore state."""
+        if getattr(self, "_busy", False):
+            return
         if not messagebox.askyesno(
             tr("清除历史"),
             tr("确认清空历史记录及撤销数据？此操作无法撤销。"),

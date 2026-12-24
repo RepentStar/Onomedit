@@ -162,12 +162,28 @@ def _detect_linux_editor() -> str:
     return ""
 
 
-def _ensure_default_editor(cfg: Config) -> None:
+def ensure_default_editor(cfg: Config) -> None:
     """editor 为空时探测系统默认编辑器并填入（探测失败保持空）。"""
     if not cfg.editor.strip():
         detected = detect_default_editor()
         if detected:
             cfg.editor = detected
+
+
+def _ensure_default_editor(cfg: Config) -> None:
+    ensure_default_editor(cfg)
+
+
+def read_language() -> str:
+    """只读读取配置中的语言，不创建也不修改 config.json。"""
+    path = config_path()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, json.JSONDecodeError):
+        return ZH_CN
+    if not isinstance(raw, dict):
+        return ZH_CN
+    return normalize_language(raw.get("language"))
 
 
 def to_dict(cfg: Config) -> dict:

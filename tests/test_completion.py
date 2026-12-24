@@ -66,15 +66,15 @@ def test_every_shell_completes_history_clear_in_the_right_context(shell):
         assert 'comps="clear --all"' in script and 'comps="--yes"' in script
         assert 'if [ "${COMP_WORDS[2]}" = "clear" ]; then' in script
     elif shell == "zsh":
-        assert "'clear[清空历史]'" in script
-        assert "if (( CURRENT == 4 )); then" in script
+        assert "'clear:清空历史'" in script
+        assert "if (( CURRENT == 3 )); then" in script
         assert "'--yes[跳过清空确认]'" in script
         assert "'--all[查看全部历史]'" in script
     elif shell == "pwsh":
         assert "'history' {" in script and "$tokens[2] -eq 'clear'" in script
         assert "$candidates = 'clear','--all'" in script and "$candidates = '--yes'" in script
     elif shell == "fish":
-        assert "__fish_seen_subcommand_from history; and not __fish_seen_subcommand_from clear; and __fish_is_nth_token 3" in script
+        assert "__fish_seen_subcommand_from history; and not __fish_seen_subcommand_from clear; and __fish_is_nth_token 2" in script
         assert "-a 'clear'" in script
         assert "__fish_seen_subcommand_from history; and __fish_seen_subcommand_from clear" in script
         assert "-l yes" in script
@@ -324,12 +324,14 @@ def test_zsh_and_fish_config_templates_guard_each_argument_position():
     assert "(( CURRENT == 3 ))" in config_case
     assert "(( CURRENT == 4 )) && [[ \"$words[3]\" == set ]]" in config_case
     assert "(( CURRENT == 5 )) && [[ \"$words[3]\" == set && \"$words[4]\" == language ]]" in config_case
+    assert "_describe -t actions" in config_case
 
     fish = completion.completion_for("fish")
+    assert "__fish_is_nth_token 2" in fish
     assert "__fish_is_nth_token 3" in fish
     assert "__fish_is_nth_token 4" in fish
-    assert "__fish_is_nth_token 5" in fish
-    assert "__fish_seen_argument language; and __fish_is_nth_token 5" in fish
+    assert "__fish_seen_subcommand_from language; and __fish_is_nth_token 4" in fish
+    assert "__fish_seen_argument language" not in fish
 
 
 def test_zsh_language_candidates_match_the_language_value_token_only():
@@ -370,5 +372,122 @@ def test_zsh_language_candidates_match_the_language_value_token_only():
 def test_zsh_history_clear_candidate_uses_current_word_position():
     script = completion.completion_for("zsh")
     history_case = script.split("        history)\n", 1)[1].split("        config)", 1)[0]
-    assert "if (( CURRENT == 4 )); then" in history_case
-    assert "_arguments -s 'clear[清空历史]' '--all[查看全部历史]'" in history_case
+    assert "if (( CURRENT == 3 )); then" in history_case
+    assert "'clear:清空历史'" in history_case
+    assert "_describe -t actions" in history_case
+    assert "_arguments -s '--all[查看全部历史]'" in history_case
+
+
+@pytest.mark.parametrize("shell", completion.supported_shells())
+def test_every_shell_registers_all_binary_names(shell):
+    script = completion.completion_for(shell)
+    for binary in ("onomedit", "onomedit.exe", "onomedit-cli", "onomedit-cli.exe"):
+        assert binary in script, f"{shell} missing binary {binary}"
+
+
+def test_psc_does_not_mutate_global_console_encoding():
+    script = completion.completion_for("psc")
+    assert "InputEncoding" not in script
+    assert "OutputEncoding" not in script
+
+
+def test_fish_rename_allows_file_completion_and_zsh_exclude_is_repeatable():
+    fish = completion.completion_for("fish")
+    rename_lines = [
+        line for line in fish.splitlines() if "__fish_seen_subcommand_from rename" in line
+    ]
+    assert rename_lines
+    assert all(" -f " not in line for line in rename_lines)
+
+    zsh = completion.completion_for("zsh")
+    assert "'*--exclude=[排除类型]" in zsh
+    help_case = zsh.split("        help)\n", 1)[1]
+    assert "if (( CURRENT == 3 )); then" in help_case
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash runtime is unavailable")
+def test_bash_completion_edge_cases():
+    cases = (
+        (("onomedit", "completion", ""), "bash zsh pwsh fish psc"),
+        (("onomedit", "completion", "bash", ""), ""),
+        (("onomedit", "help", "re"), "rename restore"),
+        (("onomedit", "help", "rename", "re"), ""),
+        (("onomedit", "rename", "--path"), "--path-type"),
+        (("onomedit", "rename", "--path-type", "f"), "full"),
+        (("onomedit", "rename", "--exclude", "h", "d"), "d dir"),
+        (("onomedit", "rename", "--exclude", "h", "--dr"), "--dry-run"),
+        (("onomedit", "config", "set-editor", "--path-type", "f"), ""),
+        (("onomedit", "config", "set", "editor", "set", "path"), ""),
+        (("onomedit", "config", "set", "editor", "language", "e"), ""),
+    )
+    script = completion.completion_for("bash")
+    for tokens, expected in cases:
+        words = " ".join(shlex.quote(token) for token in tokens)
+        cword = len(tokens) - 1
+        invocation = (
+            f"COMP_WORDS=({words}); COMP_CWORD={cword}; _onomedit; "
+            "printf '%s\\n' \"${COMPREPLY[@]}\""
+        )
+        result = subprocess.run(
+            _bash_command() + ["-c", script + "\n" + invocation],
+            check=True,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        assert " ".join(result.stdout.split()) == expected
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="PowerShell runtime is unavailable")
+@pytest.mark.parametrize("shell", ["pwsh", "psc"])
+def test_pwsh_and_psc_completion_edge_cases(shell):
+    cases = [
+        ("onomedit rename --path-type f", "f"),
+        ("onomedit rename --exclude h d", "d"),
+        ("onomedit rename --exclude h --dr", "--dr"),
+        ("onomedit config set-editor --path-type f", "f"),
+        ("onomedit config set editor set ", ""),
+        ("onomedit config set editor language ", ""),
+        ("onomedit completion ", ""),
+        ("onomedit completion bash ", ""),
+        ("onomedit help re", "re"),
+        ("onomedit help rename re", "re"),
+    ]
+    powershell_cases = ",".join(
+        f"@{{line='{line}'; word='{word}'}}" for line, word in cases
+    )
+    command = """
+function Register-ArgumentCompleter {
+    param([switch]$Native, [string[]]$CommandName, [scriptblock]$ScriptBlock)
+    $script:completer = $ScriptBlock
+}
+""" + completion.completion_for(shell) + f"""
+$results = foreach ($case in @({powershell_cases})) {{
+    $line = $case.line
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput($line, [ref]$null, [ref]$null)
+    $commandAst = $ast.Find({{ param($node) $node -is [System.Management.Automation.Language.CommandAst] }}, $true)
+    $matches = @(& $script:completer $case.word $commandAst $line.Length | ForEach-Object CompletionText)
+    [PSCustomObject]@{{ line = $line; candidates = @($matches) }}
+}}
+$results | ConvertTo-Json -Compress
+"""
+    result = subprocess.run(
+        [shutil.which("pwsh"), "-NoProfile", "-Command", command],
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+    )
+    rows = json.loads(result.stdout)
+    expected = [
+        ["full"],
+        ["d", "dir"],
+        ["--dry-run"],
+        [],
+        [],
+        [],
+        ["bash", "zsh", "pwsh", "fish", "psc"],
+        [],
+        ["rename", "restore"],
+        [],
+    ]
+    assert [row["candidates"] for row in rows] == expected

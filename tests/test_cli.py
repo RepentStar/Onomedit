@@ -1750,3 +1750,51 @@ def test_gui_restore_reports_empty_stack_and_state_errors(
     log.undo_path.write_text("invalid", encoding="utf-8")
     window._restore_last()
     assert window._status.text.startswith("错误: 撤销状态文件格式损坏")
+
+
+def test_config_set_editor_quotes_whitespace_and_roundtrips(isolated_config, capsys):
+    from onomedit.cli import main
+    from onomedit.core import editor
+
+    path_with_spaces = r"C:\Program Files\Notepad++\notepad++.exe"
+    assert main(["config", "set-editor", path_with_spaces]) == 0
+    capsys.readouterr()
+    assert editor.split_command(config_mod.load_config().editor) == [path_with_spaces]
+
+    assert main(["config", "set-editor", "--", path_with_spaces, "-multiInst", 'say "hi"']) == 0
+    capsys.readouterr()
+    assert editor.split_command(config_mod.load_config().editor) == [
+        path_with_spaces,
+        "-multiInst",
+        'say "hi"',
+    ]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["version"],
+        ["help"],
+        ["help", "rename"],
+        ["completion", "bash"],
+        ["history"],
+        ["history", "--all"],
+        ["history", "clear", "--yes"],
+    ],
+)
+def test_readonly_subcommands_do_not_create_config_json(isolated_config, capsys, argv):
+    from onomedit.cli import main
+
+    assert not config_mod.config_path().exists()
+    assert main(argv) == 0
+    assert not config_mod.config_path().exists()
+
+
+@pytest.mark.parametrize("language", ["zh-CN", "en-US"])
+def test_help_completion_mentions_psc(cli_language, capsys, language):
+    from onomedit.cli import main
+
+    cli_language(language)
+    assert main(["help", "completion"]) == 0
+    out = capsys.readouterr().out
+    assert "bash / zsh / pwsh / fish / psc" in out

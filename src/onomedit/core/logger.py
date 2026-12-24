@@ -37,7 +37,7 @@ def parse_line(line: str) -> tuple[str, str]:
     """解析单行日志 ``旧<-->新``；无法解析抛 ValueError。"""
     old, sep, new = line.rstrip("\n").rpartition(SEPARATOR)
     if not sep:
-        raise ValueError(f"无法解析日志行: {line!r}")
+        raise ValueError(tr("无法解析日志行: {line!r}", line=line))
     return old, new
 
 

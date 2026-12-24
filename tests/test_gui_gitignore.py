@@ -82,3 +82,78 @@ def test_refresh_filters_selected_ignored_directory_at_zero_depth(tmp_path):
 
     assert window._refresh() == 0
     assert window.listbox.items == []
+
+
+def test_async_refresh_discards_stale_generation_and_clear_cancels(tmp_path, monkeypatch):
+    import threading
+
+    first_started = threading.Event()
+    release_first = threading.Event()
+    callbacks = []
+
+    class AsyncRoot:
+        def after(self, _delay, fn):
+            callbacks.append(fn)
+
+    window = _window(tmp_path, depth=1, respect_gitignore=False)
+    window.root = AsyncRoot()
+    window._status = type(
+        "Status",
+        (),
+        {"configure": lambda self, **kw: setattr(self, "text", kw["text"])},
+    )()
+    window._refresh_gen = 0
+    window._refresh_in_flight = False
+
+    a = tmp_path / "a.txt"
+    b = tmp_path / "b.txt"
+    a.touch()
+    b.touch()
+
+    calls = {"n": 0}
+    real_collect = MainWindow._collect_display_items
+
+    def slow_then_fast(self, paths, expand, depth, *, cfg=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            first_started.set()
+            release_first.wait(timeout=5)
+            return [window.cfg and __import__("onomedit.core.pathitem", fromlist=["PathItem"]).PathItem(str(a))]
+        return real_collect(self, [str(b)], False, depth, cfg=cfg)
+
+    monkeypatch.setattr(MainWindow, "_collect_display_items", slow_then_fast)
+
+    assert window._refresh() == 1
+    assert first_started.wait(timeout=5)
+    window.depth_var = Value("2")
+    assert window._refresh() == 2
+
+    # Wait until the 2nd refresh queues its callback, then release the 1st.
+    deadline = __import__("time").monotonic() + 5
+    while len(callbacks) < 1 and __import__("time").monotonic() < deadline:
+        __import__("time").sleep(0.01)
+    release_first.set()
+    while len(callbacks) < 2 and __import__("time").monotonic() < deadline:
+        __import__("time").sleep(0.01)
+
+    for cb in callbacks:
+        cb()
+
+    assert window.listbox.items == [str(b)]
+    assert window._listed_depth == 2
+
+    # Clear cancels any in-flight refresh callback.
+    callbacks.clear()
+    first_started.clear()
+    release_first.clear()
+    calls["n"] = 0
+    window._refresh()
+    assert first_started.wait(timeout=5)
+    window._clear()
+    release_first.set()
+    deadline = __import__("time").monotonic() + 5
+    while len(callbacks) < 1 and __import__("time").monotonic() < deadline:
+        __import__("time").sleep(0.01)
+    for cb in callbacks:
+        cb()
+    assert window.listbox.items == []

@@ -343,3 +343,81 @@ def test_selected_template_row_with_occupied_destination_stops_before_any_move(
     assert second.read_text(encoding="utf-8") == "second"
     assert not (tmp_path / "free.txt").exists()
     assert window._executed is False
+
+
+def test_start_open_editor_overrides_config_open_editor_false(monkeypatch, tmp_path):
+    from onomedit.gui import app
+
+    seen_open_editor = []
+
+    class Pipeline:
+        def __init__(self, cfg, **_kwargs):
+            seen_open_editor.append(cfg.open_editor)
+
+        def plan_editor_mode(self, _paths):
+            return _template_outcome()
+
+    class Thread:
+        def __init__(self, *, target, daemon):
+            self.target = target
+
+        def start(self):
+            self.target()
+
+    class Value:
+        def __init__(self, value):
+            self.value = value
+
+        def get(self):
+            return self.value
+
+    class Root(GuiRoot):
+        def after(self, _delay, callback):
+            callback()
+
+    def load_cfg():
+        cfg = config.default_config()
+        cfg.open_editor = False
+        return cfg
+
+    monkeypatch.setattr(app.config_mod, "load_config", load_cfg)
+    monkeypatch.setattr(app.config_mod, "validate_config", lambda _cfg: None)
+    monkeypatch.setattr(app, "RenamePipeline", Pipeline)
+    monkeypatch.setattr(app.threading, "Thread", Thread)
+
+    window = app.MainWindow.__new__(app.MainWindow)
+    window._busy = False
+    window._listed_depth = 0
+    window.root = Root()
+    window._status = GuiStatus()
+    window.paths = [str(tmp_path / "source.txt")]
+    window.cfg = load_cfg()
+    window.path_type_var = Value(window.cfg.path_type)
+    window.depth_var = Value("0")
+    window.depth_spin = SimpleNamespace(focus_set=lambda: None)
+    window.listbox = SimpleNamespace(get=lambda *_args: (str(tmp_path / "source.txt"),))
+    window._refresh = lambda **_kwargs: 0
+    window._show_list = lambda *_args, **_kwargs: None
+
+    window._start(no_editor=False)
+    window._busy = False
+    window._start(no_editor=True)
+
+    assert seen_open_editor == [True, False]
+
+
+@pytest.mark.parametrize(
+    "language, expected",
+    [
+        ("zh-CN", ["就绪", "无变化", "已处理冲突"]),
+        ("en-US", ["Ready", "Unchanged", "Conflict resolved"]),
+    ],
+)
+def test_listview_localizes_template_status_without_changing_internal_keys(
+    language, expected
+):
+    from onomedit.gui import listview
+
+    set_language(language)
+    internal_keys = ("ready", "unchanged", "conflict-resolved")
+    assert [listview._localize_template_status(key) for key in internal_keys] == expected

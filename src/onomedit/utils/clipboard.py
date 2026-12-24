@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 
 CF_UNICODETEXT = 13
 CF_HDROP = 15
@@ -120,6 +121,18 @@ def _win_setup() -> tuple:
     return user32, kernel32, shell32, void_p
 
 
+def _win_open_clipboard(
+    user32, *, attempts: int = 5, delay: float = 0.01
+) -> bool:
+    """短暂重试 OpenClipboard，避免被其他进程瞬时占用导致读取失败。"""
+    for attempt in range(attempts):
+        if user32.OpenClipboard(None):
+            return True
+        if attempt + 1 < attempts:
+            time.sleep(delay)
+    return False
+
+
 def _win_get_text() -> str | None:
     """Windows 剪贴板文本读取（UTF-16）。"""
     import ctypes
@@ -127,7 +140,7 @@ def _win_get_text() -> str | None:
     user32, kernel32, _shell32, _void_p = _win_setup()
     if not user32.IsClipboardFormatAvailable(CF_UNICODETEXT):
         return None
-    if not user32.OpenClipboard(None):
+    if not _win_open_clipboard(user32):
         return None
     try:
         handle = user32.GetClipboardData(CF_UNICODETEXT)
@@ -159,7 +172,7 @@ def _win_get_hdrop() -> list[str] | None:
     user32, _kernel32, shell32, _void_p = _win_setup()
     if not user32.IsClipboardFormatAvailable(CF_HDROP):
         return None
-    if not user32.OpenClipboard(None):
+    if not _win_open_clipboard(user32):
         return None
     try:
         handle = user32.GetClipboardData(CF_HDROP)

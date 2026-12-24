@@ -428,3 +428,25 @@ def test_load_config_does_not_rewrite_when_detect_default_editor_returns_empty(
     assert cfg.editor == ""
     assert writes == []
     assert path.read_bytes() == raw
+
+
+def test_gui_settings_reset_populates_detected_default_editor(monkeypatch):
+    from onomedit.gui import settings as settings_mod
+
+    class Var:
+        def __init__(self, value=""):
+            self.value = value
+
+        def set(self, value):
+            self.value = value
+
+    monkeypatch.setattr(config_mod, "detect_default_editor", lambda: "notepad")
+    window = object.__new__(settings_mod.SettingsWindow)
+    window.cfg = config_mod.default_config()
+    window.cfg.editor = "custom-editor"
+    window._vars = {"editor": Var("custom-editor"), "language": Var("简体中文 (zh-CN)")}
+
+    window._reset()
+
+    assert window.cfg.editor == "notepad"
+    assert window._vars["editor"].value == "notepad"

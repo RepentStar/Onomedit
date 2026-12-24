@@ -387,6 +387,11 @@ def gui_window(monkeypatch):
         "showerror",
         lambda title, text, **_kw: window.dialogs.append((title, text)),
     )
+    monkeypatch.setattr(
+        messagebox,
+        "askyesno",
+        lambda _title, _text, **_kw: True,
+    )
     return window
 
 

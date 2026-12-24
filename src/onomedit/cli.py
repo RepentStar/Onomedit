@@ -8,6 +8,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import sys
 from collections import Counter
 
@@ -429,7 +430,7 @@ def _register_utility_parsers(sub) -> None:
     p_comp.add_argument(
         "shell",
         choices=completion.supported_shells(),
-        help=tr("目标 shell（bash / zsh / pwsh / fish）"),
+        help=tr("目标 shell（bash / zsh / pwsh / fish / psc）"),
     )
     p_comp.set_defaults(handler=_cmd_completion)
 
@@ -484,9 +485,40 @@ def _cmd_config_set(args) -> int:
     return 0
 
 
+def _quote_windows_editor_arg(arg: str) -> str:
+    if not arg:
+        return '""'
+    if not (any(ch.isspace() for ch in arg) or '"' in arg or arg.startswith("'")):
+        return arg
+    out = ['"']
+    backslashes = 0
+    for ch in arg:
+        if ch == "\\":
+            backslashes += 1
+        elif ch == '"':
+            out.append("\\" * (backslashes * 2 + 1))
+            out.append('"')
+            backslashes = 0
+        else:
+            if backslashes:
+                out.append("\\" * backslashes)
+                backslashes = 0
+            out.append(ch)
+    if backslashes:
+        out.append("\\" * (backslashes * 2))
+    out.append('"')
+    return "".join(out)
+
+
+def _format_editor_command(parts: list[str]) -> str:
+    if os.name == "nt":
+        return " ".join(_quote_windows_editor_arg(part) for part in parts)
+    return " ".join(shlex.quote(part) for part in parts)
+
+
 def _cmd_set_editor(args) -> int:
     cfg = config_mod.load_config()
-    cfg.editor = " ".join(args.command)
+    cfg.editor = _format_editor_command(args.command)
     try:
         config_mod.save_config(cfg)
     except OSError as e:
@@ -857,7 +889,7 @@ def _cmd_completion(args) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     _ensure_utf8()
-    set_language(config_mod.load_config().language)
+    set_language(config_mod.read_language())
     args_list = list(sys.argv[1:] if argv is None else argv)
     if not args_list:
         # 无参数：默认启动 GUI，控制台提示 CLI 用法

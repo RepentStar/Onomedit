@@ -19,6 +19,16 @@ from onomedit.core.pipeline import (
 )
 from onomedit.i18n import set_language, tr
 
+_TEMPLATE_STATUS_LABELS = {
+    "ready": "就绪",
+    "unchanged": "无变化",
+    "conflict-resolved": "已处理冲突",
+}
+
+
+def _localize_template_status(status: str) -> str:
+    return tr(_TEMPLATE_STATUS_LABELS.get(status, status))
+
 
 class ListWindow(tk.Toplevel):
     """展示重命名计划，用户勾选后执行。
@@ -116,7 +126,7 @@ class ListWindow(tk.Toplevel):
                     template_plan.editable_lines[i],
                     self._display(requested) if requested != actual else "",
                     self._display(actual),
-                    tr(template_plan.statuses[i]),
+                    _localize_template_status(template_plan.statuses[i]),
                 ]
                 if self.cfg.preview.diff:
                     values.append(diff_text(self._display(old), self._display(actual)))

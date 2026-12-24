@@ -155,3 +155,33 @@ def test_get_text_returns_none_when_unavailable(monkeypatch):
     else:
         monkeypatch.setattr(clipboard, "_run", lambda args: None)
     assert clipboard.get_text() is None
+
+
+def test_win_open_clipboard_retries_transient_contention(monkeypatch):
+    sleeps = []
+    attempts = {"count": 0}
+
+    class FakeUser32:
+        def OpenClipboard(self, _owner):
+            attempts["count"] += 1
+            return attempts["count"] >= 3
+
+    monkeypatch.setattr(clipboard.time, "sleep", sleeps.append)
+    assert clipboard._win_open_clipboard(FakeUser32(), attempts=5, delay=0.01) is True
+    assert attempts["count"] == 3
+    assert sleeps == [0.01, 0.01]
+
+
+def test_win_open_clipboard_returns_false_after_exhausting_retries(monkeypatch):
+    sleeps = []
+    attempts = {"count": 0}
+
+    class FakeUser32:
+        def OpenClipboard(self, _owner):
+            attempts["count"] += 1
+            return False
+
+    monkeypatch.setattr(clipboard.time, "sleep", sleeps.append)
+    assert clipboard._win_open_clipboard(FakeUser32(), attempts=5, delay=0.01) is False
+    assert attempts["count"] == 5
+    assert sleeps == [0.01, 0.01, 0.01, 0.01]

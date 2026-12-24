@@ -1134,7 +1134,7 @@ class RenamePipeline:
         sanitize = self.cfg.safety.sanitize
         if kind == pathitem.PATH_TYPE_STEM:
             if has_expression and not item.is_dir and value == "":
-                raise ValueError("expanded stem cannot be empty")
+                raise ValueError(tr("展开后的主文件名不能为空"))
             if not sanitize:
                 return value + draft.ext
             if item.is_dir:
@@ -1159,7 +1159,7 @@ class RenamePipeline:
             and not item.is_dir
             and value == item.ext
         ):
-            raise ValueError("expanded stem cannot be empty")
+            raise ValueError(tr("展开后的主文件名不能为空"))
         if not sanitize:
             return value
         cleaned = safename.sanitize_name(value)
@@ -1197,7 +1197,7 @@ class RenamePipeline:
         try:
             if edited_lines is not None:
                 if len(items) != len(edited_lines):
-                    raise PipelineError("one edited line is required for each source")
+                    raise PipelineError(tr("每个源文件都必须对应一行编辑结果"))
                 self._editable_lines = list(edited_lines)
                 fulls = [item.with_field(self.cfg.path_type, text)
                          for item, text in zip(items, edited_lines)]
@@ -1277,7 +1277,7 @@ class RenamePipeline:
             plan = outcome.template_plan
             indexes = list(range(len(plan.moves))) if selected_indexes is None else selected_indexes
             if len(set(indexes)) != len(indexes) or any(index < 0 or index >= len(plan.moves) for index in indexes):
-                raise PipelineError("Invalid plan selection")
+                raise PipelineError(tr("无效的计划选择"))
             selected_moves = [plan.moves[index] for index in indexes]
             items = [AbsoluteItem(move.source, is_dir=outcome.items[index].is_dir)
                      for index, move in zip(indexes, selected_moves)]
@@ -1296,7 +1296,7 @@ class RenamePipeline:
                         or new.case_only != old.case_only
                         for new, old in zip(current, expected)
                     ):
-                        raise ValueError("source or target state changed")
+                        raise ValueError(tr("源路径或目标路径状态已变化"))
                 moving = {move.source.key for move in selected_moves if not move.skipped}
                 for move in selected_moves:
                     if move.occupant is not None and not move.skipped and not move.case_only and move.key not in moving:
