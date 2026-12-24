@@ -352,15 +352,17 @@ def test_duplicate_target_fails(tmp_path):
 
 
 def test_duplicate_target_case_insensitive(tmp_path):
-    """Windows 文件系统大小写不敏感：same.txt 与 SAME.TXT 视为同一目标；
-    POSIX 上大小写敏感则正常执行。"""
+    """大小写不敏感卷上 same.txt 与 SAME.TXT 视为同一目标；
+    大小写敏感卷则正常执行。"""
+    from onomedit.core import absolute_path
+
     a = tmp_path / "a.txt"
     b = tmp_path / "b.txt"
     a.write_text("1", encoding="utf-8")
     b.write_text("2", encoding="utf-8")
     t1 = str(tmp_path / "same.txt")
     t2 = str(tmp_path / "SAME.TXT")
-    if os.path.normcase(t1) == os.path.normcase(t2):
+    if absolute_path.is_case_insensitive_volume(str(tmp_path)):
         with pytest.raises(DuplicateTargetError):
             Renamer().run([(str(a), t1), (str(b), t2)])
         assert not (tmp_path / "same.txt").exists()

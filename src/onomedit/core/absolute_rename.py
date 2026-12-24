@@ -18,6 +18,7 @@ from onomedit.core.absolute_path import (
     entry_identity,
     inspect_parent,
     matching_entry_names,
+    path_case_key,
     row_error,
     validate_target,
 )
@@ -367,7 +368,7 @@ class AbsoluteRenamer:
             if current.existing[:count] != parent.existing or current.key != parent.key:
                 raise OSError(tr("父目录已变化: {path}", path=parent_path))
             for entry in current.existing[count:]:
-                real_key = os.path.normcase(os.path.realpath(entry.path, strict=True))
+                real_key = path_case_key(os.path.realpath(entry.path, strict=True))
                 created = self._created.get(real_key)
                 if created is None or (entry.link, entry.directory) != (
                     created.link,

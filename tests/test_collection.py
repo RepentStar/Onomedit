@@ -588,13 +588,19 @@ def test_dedupe_items_removes_exact_duplicates(tmp_path):
 
 
 def test_dedupe_items_uses_platform_case_rules(tmp_path):
-    """Windows 的路径键折叠大小写，POSIX 的路径键保留原拼写。"""
+    """大小写不敏感卷折叠路径键，大小写敏感卷保留原拼写。"""
+    from onomedit.core import absolute_path
+
     upper = tmp_path / "A.TXT"
     lower = tmp_path / "a.txt"
     upper.write_text("x", encoding="utf-8")
     items = [PathItem(str(upper)), PathItem(str(lower))]
     got = collection.dedupe_items(items)
-    expected = [str(upper)] if os.name == "nt" else [str(upper), str(lower)]
+    expected = (
+        [str(upper)]
+        if absolute_path.is_case_insensitive_volume(str(tmp_path))
+        else [str(upper), str(lower)]
+    )
     assert [i.full for i in got] == expected
 
 
