@@ -107,13 +107,17 @@ def _split_windows_command(cmd: str) -> list[str]:
     return args
 
 
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
 def split_command(cmd: str) -> list[str]:
     """解析编辑器命令字符串为参数列表（支持带引号的路径）。"""
     if not cmd.strip():
         raise EditorError(
             tr("编辑器命令为空，请先配置（config set-editor / config set editor）")
         )
-    if os.name == "nt":
+    if _is_windows():
         args = _split_windows_command(cmd)
     else:
         try:
@@ -170,7 +174,7 @@ def _resolve_command(args: list[str]) -> tuple[str, bool]:
     须经 ``cmd.exe /V:OFF /D /S /C`` 安全启动。找不到可执行文件时抛 EditorError。
     """
     first = args[0]
-    if os.name != "nt":
+    if not _is_windows():
         return first, False
     if _has_windows_path_component(first):
         exe = shutil.which(first)

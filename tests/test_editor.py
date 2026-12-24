@@ -127,7 +127,7 @@ def test_windows_missing_editor_message_localizes_and_preserves_executable(
 ):
     previous = get_language()
     set_language(language)
-    monkeypatch.setattr(editor.os, "name", "nt")
+    monkeypatch.setattr(editor, "_is_windows", lambda: True)
     monkeypatch.setattr(editor.shutil, "which", lambda _name: None)
     try:
         with pytest.raises(editor.EditorError) as exc:
@@ -329,18 +329,18 @@ def test_completion_at_deadline_aborts(
         )
 
 
-@pytest.mark.parametrize("platform_name", ["nt", "posix"])
+@pytest.mark.parametrize("is_windows", [True, False])
 @pytest.mark.parametrize("bad_cmd", ['"unclosed', "'unclosed", 'code "arg'])
 def test_split_command_unclosed_quote_raises_editor_error(
-    monkeypatch, platform_name, bad_cmd
+    monkeypatch, is_windows, bad_cmd
 ):
-    monkeypatch.setattr(editor.os, "name", platform_name)
+    monkeypatch.setattr(editor, "_is_windows", lambda: is_windows)
     with pytest.raises(editor.EditorError):
         editor.split_command(bad_cmd)
 
 
 def test_split_command_windows_handles_apostrophes_and_embedded_quotes(monkeypatch):
-    monkeypatch.setattr(editor.os, "name", "nt")
+    monkeypatch.setattr(editor, "_is_windows", lambda: True)
     assert editor.split_command(r"C:\Users\O'Brien\editor.exe -w") == [
         r"C:\Users\O'Brien\editor.exe",
         "-w",
@@ -410,9 +410,9 @@ def test_windows_bare_name_resolution_ignores_cwd_shadowing(tmp_path, monkeypatc
     real.write_text("@echo off\r\n", encoding="utf-8")
 
     monkeypatch.chdir(cwd_dir)
-    monkeypatch.setattr(editor.os, "name", "nt")
+    monkeypatch.setattr(editor, "_is_windows", lambda: True)
     monkeypatch.setenv("PATH", str(path_dir))
-    monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+    monkeypatch.setenv("PATHEXT", ".com;.exe;.bat;.cmd")
 
     resolved, via_shell = editor._resolve_command(["myedit"])
     assert Path(resolved) == real
