@@ -307,6 +307,69 @@ def test_filter_gitignored_handles_nested_repositories(tmp_path):
     assert collection.filter_gitignored(items) == [items[1], items[2]]
 
 
+def _create_dir_link(link, target):
+    if os.name == "nt":
+        proc = subprocess.run(
+            ["cmd", "/C", "mklink", "/J", str(link), str(target)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        return proc.returncode == 0
+    try:
+        os.symlink(target, link, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        return False
+    return True
+
+
+def test_filter_gitignored_handles_external_and_cross_repo_dir_links(tmp_path):
+    repo = tmp_path / "repo"
+    sub = repo / "sub"
+    sub.mkdir(parents=True)
+    _init_git_repo(repo)
+    (repo / ".gitignore").write_text("*.log\nlink_out\n", encoding="utf-8")
+    (sub / "ignored.log").write_text("drop", encoding="utf-8")
+    (sub / "keep.txt").write_text("keep", encoding="utf-8")
+    (sub / "keep.outer").write_text("keep in inner", encoding="utf-8")
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "outside.log").write_text("keep outside", encoding="utf-8")
+
+    link_sub = outside / "link_sub"
+    if not _create_dir_link(link_sub, sub):
+        pytest.skip("directory link creation unavailable")
+    link_out = repo / "link_out"
+    assert _create_dir_link(link_out, outside)
+
+    outer = tmp_path / "outer"
+    outer.mkdir()
+    _init_git_repo(outer)
+    (outer / ".gitignore").write_text("*.outer\n", encoding="utf-8")
+    cross_link = outer / "cross_sub"
+    assert _create_dir_link(cross_link, sub)
+
+    items = [
+        PathItem(str(link_sub / "ignored.log")),
+        PathItem(str(link_sub / "keep.txt")),
+        PathItem(str(link_sub)),
+        PathItem(str(outside / "outside.log")),
+        PathItem(str(link_out)),
+        PathItem(str(link_out / "outside.log")),
+        PathItem(str(cross_link / "ignored.log")),
+        PathItem(str(cross_link / "keep.outer")),
+    ]
+
+    assert collection.filter_gitignored(items) == [
+        items[1],
+        items[2],
+        items[3],
+        items[5],
+        items[7],
+    ]
+
+
 def test_collect_paths_prefers_literal_match_with_glob_metacharacters(tmp_path):
     literal_brackets = tmp_path / "[2024] report.txt"
     literal_brackets.write_text("bracket", encoding="utf-8")

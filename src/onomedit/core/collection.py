@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import glob
 import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -157,6 +158,59 @@ def _run_git_toplevel(directory: str) -> str | None:
         return None
 
 
+def _is_redirect_link(path: str) -> bool:
+    trimmed = path.rstrip(os.sep + (os.altsep or "")) or path
+    try:
+        st = os.lstat(trimmed)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    if os.name == "nt":
+        tag = getattr(st, "st_reparse_tag", 0)
+        return tag in (
+            getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C),
+            getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003),
+        )
+    return False
+
+
+def _discover_git_root_ancestors(
+    directory: str,
+    discovered: dict[str, str | None],
+    *,
+    stop_at_link: bool,
+) -> tuple[str | None, bool]:
+    visited: list[str] = []
+    cur = directory
+    while True:
+        cur_key = path_case_key(cur)
+        if cur_key in discovered:
+            root = discovered[cur_key]
+            for key in visited:
+                discovered[key] = root
+            return root, False
+        visited.append(cur_key)
+        base = os.path.basename(cur)
+        if base == ".git" or (os.name == "nt" and base.lower() == ".git"):
+            for key in visited:
+                discovered[key] = None
+            return None, False
+        if os.path.lexists(os.path.join(cur, ".git")):
+            root = _run_git_toplevel(cur)
+            for key in visited:
+                discovered[key] = root
+            return root, False
+        if stop_at_link and _is_redirect_link(cur):
+            return None, True
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            for key in visited:
+                discovered[key] = None
+            return None, False
+        cur = parent
+
+
 def _discover_git_root(
     directory: str, discovered: dict[str, str | None], *, use_env_override: bool
 ) -> str | None:
@@ -169,32 +223,30 @@ def _discover_git_root(
         discovered[directory_key] = root
         return root
 
-    visited: list[str] = []
-    cur = normalized
-    while True:
-        cur_key = path_case_key(cur)
-        if cur_key in discovered:
-            root = discovered[cur_key]
-            for key in visited:
-                discovered[key] = root
-            return root
-        visited.append(cur_key)
-        base = os.path.basename(cur)
-        if base == ".git" or (os.name == "nt" and base.lower() == ".git"):
-            for key in visited:
-                discovered[key] = None
-            return None
-        if os.path.lexists(os.path.join(cur, ".git")):
-            root = _run_git_toplevel(cur)
-            for key in visited:
-                discovered[key] = root
-            return root
-        parent = os.path.dirname(cur)
-        if parent == cur:
-            for key in visited:
-                discovered[key] = None
-            return None
-        cur = parent
+    root, hit_link = _discover_git_root_ancestors(
+        normalized, discovered, stop_at_link=True
+    )
+    if hit_link:
+        real_dir = os.path.normpath(os.path.realpath(normalized))
+        root, _ = _discover_git_root_ancestors(
+            real_dir, discovered, stop_at_link=False
+        )
+        discovered[directory_key] = root
+    return root
+
+
+def _git_relative_directory(directory: str, root: str) -> str | None:
+    for candidate_dir, candidate_root in (
+        (directory, root),
+        (os.path.realpath(directory), os.path.realpath(root)),
+    ):
+        try:
+            relative = os.path.relpath(candidate_dir, candidate_root)
+        except (OSError, ValueError):
+            continue
+        if relative != os.pardir and not relative.startswith(os.pardir + os.sep):
+            return "" if relative == "." else relative
+    return None
 
 
 def filter_gitignored(items: list[PathItem]) -> list[PathItem]:
@@ -216,21 +268,24 @@ def filter_gitignored(items: list[PathItem]) -> list[PathItem]:
     discovered: dict[str, str | None] = {}
     for index, item in enumerate(items):
         absolute = os.path.abspath(item.full)
-        directory = absolute if os.path.isdir(absolute) else os.path.dirname(absolute)
+        is_real_dir = os.path.isdir(absolute) and not _is_redirect_link(absolute)
+        directory = absolute if is_real_dir else os.path.dirname(absolute)
         root = _discover_git_root(
             directory, discovered, use_env_override=use_env_override
         )
         if root is None:
             continue
-        try:
-            relative = os.path.relpath(absolute, root)
-            if relative == os.pardir or relative.startswith(os.pardir + os.sep):
-                continue
-            relative = relative.replace(os.sep, "/")
-            if os.altsep:
-                relative = relative.replace(os.altsep, "/")
-        except (OSError, ValueError):
+        rel_dir = _git_relative_directory(directory, root)
+        if rel_dir is None:
             continue
+        if is_real_dir:
+            relative = rel_dir or "."
+        else:
+            name = os.path.basename(absolute)
+            relative = os.path.join(rel_dir, name) if rel_dir else name
+        relative = relative.replace(os.sep, "/")
+        if os.altsep:
+            relative = relative.replace(os.altsep, "/")
         root_key = path_case_key(os.path.normpath(root))
         repositories.setdefault(root_key, (root, []))[1].append((index, relative))
 
