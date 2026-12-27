@@ -25,7 +25,11 @@ from onomedit.core.absolute_path import (
     validate_target,
     validate_text,
 )
-from onomedit.core.absolute_rename import AbsoluteMove, AbsoluteRenamer, build_absolute_moves
+from onomedit.core.absolute_rename import (
+    AbsoluteMove,
+    AbsoluteRenamer,
+    build_absolute_moves,
+)
 from onomedit.core.logger import RenameLogger
 from onomedit.core.pathitem import PathItem
 from onomedit.core.template import (
@@ -288,7 +292,9 @@ class Renamer:
             if item.old == item.new and not self._restore_mode:
                 self.result.skipped.append(item.old)
                 if enabled:
-                    debug_log.event("pipeline", f"Renamer skip unchanged path={item.old}")
+                    debug_log.event(
+                        "pipeline", f"Renamer skip unchanged path={item.old}"
+                    )
                 continue
             if item.old != item.new:
                 self._pending[old_key] = item
@@ -477,7 +483,9 @@ class Renamer:
                 continue
             else:
                 if debug_log.is_enabled():
-                    debug_log.event("pipeline", f"Renamer stage temp {path} -> {candidate}")
+                    debug_log.event(
+                        "pipeline", f"Renamer stage temp {path} -> {candidate}"
+                    )
                 return candidate
 
     def _move_case_only(self, old: str, new: str, identity: Identity) -> None:
@@ -740,14 +748,17 @@ class RenamePipeline:
         self.batch_context = self._snapshot_context(items)
         try:
             self._source_entries = tuple(
-                item.source if isinstance(item, AbsoluteItem)
+                item.source
+                if isinstance(item, AbsoluteItem)
                 else SourceEntry.read(os.path.abspath(item.full))
                 for item in items
             )
         except OSError as exc:
             raise PipelineError(tr("无法读取源文件状态: {error}", error=exc)) from exc
         if self.absolute and not self.cfg.open_editor:
-            self._editable_lines = [item.serialize(self.cfg.path_type) for item in items]
+            self._editable_lines = [
+                item.serialize(self.cfg.path_type) for item in items
+            ]
             return items, [item.full for item in items], ""
         if not self.absolute:
             for line, item in enumerate(items, 1):
@@ -781,7 +792,11 @@ class RenamePipeline:
                 # ``plan`` is also a compatibility API used with synthetic
                 # PathItems; collected pipeline entries always exist here.
                 metadata = None
-            mtime = datetime.fromtimestamp(metadata.st_mtime).astimezone() if metadata else now
+            mtime = (
+                datetime.fromtimestamp(metadata.st_mtime).astimezone()
+                if metadata
+                else now
+            )
             ctime = (
                 datetime.fromtimestamp(collection.creation_time(metadata)).astimezone()
                 if metadata
@@ -794,7 +809,9 @@ class RenamePipeline:
                     name=item.name,
                     ext=item.ext,
                     path=os.path.abspath(item.full),
-                    parent=os.path.basename(os.path.dirname(os.path.abspath(item.full))),
+                    parent=os.path.basename(
+                        os.path.dirname(os.path.abspath(item.full))
+                    ),
                     mtime=mtime,
                     ctime=ctime,
                     size=metadata.st_size if metadata else 0,
@@ -865,12 +882,16 @@ class RenamePipeline:
         compile_offsets: list[int] = []
         planned_lines: list[str] = []
 
-        for line_number, (item, full) in enumerate(zip(items, new_fulls, strict=True), 1):
+        for line_number, (item, full) in enumerate(
+            zip(items, new_fulls, strict=True), 1
+        ):
             try:
                 draft = self._build_row_draft(item, full, line_number)
                 self._apply_compiled_rules(draft, item, compiled_rules)
             except ValueError as exc:
-                raise PipelineError(row_error(line_number, item.full, full, exc)) from exc
+                raise PipelineError(
+                    row_error(line_number, item.full, full, exc)
+                ) from exc
             drafts.append(draft)
             compile_line, kind, offset, planned = self._compile_spec(draft)
             compile_lines.append(compile_line)
@@ -889,7 +910,9 @@ class RenamePipeline:
             ]
             effective_compile_lines = [
                 "\ue000" if is_empty else line
-                for line, is_empty in zip(compile_lines, empty_placeholders, strict=True)
+                for line, is_empty in zip(
+                    compile_lines, empty_placeholders, strict=True
+                )
             ]
 
             try:
@@ -941,14 +964,13 @@ class RenamePipeline:
         for line, (item, draft, kind, value) in enumerate(
             zip(items, drafts, compile_kinds, expanded, strict=True), 1
         ):
-            full = value if kind == pathitem.PATH_TYPE_FULL else draft.dir_prefix + value
+            full = (
+                value if kind == pathitem.PATH_TYPE_FULL else draft.dir_prefix + value
+            )
             try:
-                has_expression = (
-                    compiled is not None
-                    and any(
-                        not isinstance(part, Literal)
-                        for part in compiled.lines[line - 1].parts
-                    )
+                has_expression = compiled is not None and any(
+                    not isinstance(part, Literal)
+                    for part in compiled.lines[line - 1].parts
                 )
                 if kind == pathitem.PATH_TYPE_FULL:
                     full = value
@@ -976,7 +998,11 @@ class RenamePipeline:
                     raw_name = (
                         value + draft.ext
                         if kind == pathitem.PATH_TYPE_STEM
-                        else (draft.stem + value if kind == pathitem.PATH_TYPE_EXT else value)
+                        else (
+                            draft.stem + value
+                            if kind == pathitem.PATH_TYPE_EXT
+                            else value
+                        )
                     )
                     final_name = self._assemble_safe_name(
                         item, draft, kind, value, has_expression=has_expression
@@ -1000,7 +1026,9 @@ class RenamePipeline:
             )
         return pairs
 
-    def _build_row_draft(self, item: PathItem, full: str, line_number: int) -> _RowDraft:
+    def _build_row_draft(
+        self, item: PathItem, full: str, line_number: int
+    ) -> _RowDraft:
         dir_prefix = item.with_field(pathitem.PATH_TYPE_NAME, "")
         if self.cfg.path_type == pathitem.PATH_TYPE_FULL:
             return _RowDraft(
@@ -1153,7 +1181,9 @@ class RenamePipeline:
         return name[:split_at], name[split_at:]
 
     @classmethod
-    def _template_field(cls, full: str, item: PathItem, scope: str) -> tuple[str, int, int]:
+    def _template_field(
+        cls, full: str, item: PathItem, scope: str
+    ) -> tuple[str, int, int]:
         """Find a path field without interpreting punctuation inside expressions."""
         pi = PathItem(cls._mask_expressions(full), is_dir=item.is_dir)
         if scope == pathitem.PATH_TYPE_FULL:
@@ -1217,8 +1247,7 @@ class RenamePipeline:
                         draft.stem = updated
                         draft.ext = e
                         draft.stem_active = (
-                            draft.name_active
-                            or _contains_template_expression(updated)
+                            draft.name_active or _contains_template_expression(updated)
                         )
                         draft.ext_active = draft.name_active
                 else:
@@ -1226,8 +1255,7 @@ class RenamePipeline:
                     if updated != draft.stem:
                         draft.stem = updated
                         draft.stem_active = (
-                            draft.stem_active
-                            or _contains_template_expression(updated)
+                            draft.stem_active or _contains_template_expression(updated)
                         )
             elif rule.scope == pathitem.PATH_TYPE_EXT:
                 if draft.name_only:
@@ -1239,16 +1267,14 @@ class RenamePipeline:
                         draft.ext = updated
                         draft.stem_active = draft.name_active
                         draft.ext_active = (
-                            draft.name_active
-                            or _contains_template_expression(updated)
+                            draft.name_active or _contains_template_expression(updated)
                         )
                 else:
                     updated = rules.apply_compiled_rule(draft.ext, compiled_rule)
                     if updated != draft.ext:
                         draft.ext = updated
                         draft.ext_active = (
-                            draft.ext_active
-                            or _contains_template_expression(updated)
+                            draft.ext_active or _contains_template_expression(updated)
                         )
 
     def _compile_spec(self, draft: _RowDraft) -> tuple[str, str, int, str]:
@@ -1327,7 +1353,9 @@ class RenamePipeline:
         cleaned = safename.sanitize_name(value)
         return cleaned if cleaned else "_"
 
-    def _sanitize_plan_target(self, full: str, item: PathItem, *, stem_sanitized: bool = False) -> str:
+    def _sanitize_plan_target(
+        self, full: str, item: PathItem, *, stem_sanitized: bool = False
+    ) -> str:
         if self.cfg.path_type == pathitem.PATH_TYPE_FULL and self._template_detected:
             # Validate structure before cleaning names; dot-dot and relative
             # paths must never become valid by sanitization.
@@ -1335,7 +1363,12 @@ class RenamePipeline:
             drive, tail = os.path.splitdrive(full)
             normalized = tail.replace(os.altsep, os.sep) if os.altsep else tail
             parts = normalized.split(os.sep)
-            if not normalized.startswith(os.sep) or normalized.endswith(os.sep) or ".." in parts or parts[-1] == ".":
+            if (
+                not normalized.startswith(os.sep)
+                or normalized.endswith(os.sep)
+                or ".." in parts
+                or parts[-1] == "."
+            ):
                 raise ValueError(tr("请填写完整的绝对路径和名称"))
             if self.cfg.safety.sanitize:
                 return drive + os.sep.join(
@@ -1352,7 +1385,10 @@ class RenamePipeline:
         return os.path.join(pi.directory, safename.sanitize_name(name))
 
     def plan_editor_mode(
-        self, raw_paths: list[str] | None = None, *, edited_lines: list[str] | None = None
+        self,
+        raw_paths: list[str] | None = None,
+        *,
+        edited_lines: list[str] | None = None,
     ) -> PlanOutcome:
         """Shared GUI/CLI planning entry point; never changes source entries."""
         items, fulls, temp_path = self.prepare(raw_paths)
@@ -1361,27 +1397,42 @@ class RenamePipeline:
                 if len(items) != len(edited_lines):
                     raise PipelineError(tr("每个源文件都必须对应一行编辑结果"))
                 self._editable_lines = list(edited_lines)
-                fulls = [item.with_field(self.cfg.path_type, text)
-                         for item, text in zip(items, edited_lines)]
+                fulls = [
+                    item.with_field(self.cfg.path_type, text)
+                    for item, text in zip(items, edited_lines)
+                ]
             pairs = self.plan(items, fulls)
             template = None
             moves = ()
             if self._template_detected:
-                absolute_items = [AbsoluteItem(source, is_dir=item.is_dir)
-                                  for source, item in zip(self._source_entries, items)]
-                absolute_pairs = [(source.path, os.path.abspath(target))
-                                  for source, (_, target) in zip(self._source_entries, pairs)]
-                requested_moves = tuple(build_absolute_moves(
-                    absolute_items, absolute_pairs, config_mod.log_dir()
-                ))
+                absolute_items = [
+                    AbsoluteItem(source, is_dir=item.is_dir)
+                    for source, item in zip(self._source_entries, items)
+                ]
+                absolute_pairs = [
+                    (source.path, os.path.abspath(target))
+                    for source, (_, target) in zip(self._source_entries, pairs)
+                ]
+                requested_moves = tuple(
+                    build_absolute_moves(
+                        absolute_items, absolute_pairs, config_mod.log_dir()
+                    )
+                )
                 source_keys = {source.key for source in self._source_entries}
-                moving_keys = {move.source.key for move in requested_moves if not move.skipped}
+                moving_keys = {
+                    move.source.key for move in requested_moves if not move.skipped
+                }
                 reserved = source_keys | {move.key for move in requested_moves}
                 actual_pairs = []
                 statuses = []
                 for (old, requested), move in zip(pairs, requested_moves):
                     actual = requested
-                    if move.occupant is not None and not move.skipped and not move.case_only and move.key not in moving_keys:
+                    if (
+                        move.occupant is not None
+                        and not move.skipped
+                        and not move.case_only
+                        and move.key not in moving_keys
+                    ):
                         number = 0
                         while True:
                             number += 1
@@ -1390,25 +1441,46 @@ class RenamePipeline:
                                     Path(requested), number, is_dir=move.is_dir
                                 )
                             )
-                            if move.parent.child_key(candidate) not in reserved and not os.path.lexists(candidate):
+                            if move.parent.child_key(
+                                candidate
+                            ) not in reserved and not os.path.lexists(candidate):
                                 actual = candidate
                                 reserved.add(move.parent.child_key(candidate))
                                 break
                     actual_pairs.append((old, actual))
-                    statuses.append("unchanged" if move.skipped else "conflict-resolved" if actual != requested else "ready")
-                frozen_moves = tuple(build_absolute_moves(
-                    absolute_items,
-                    [(source.path, os.path.abspath(target)) for source, (_, target) in zip(self._source_entries, actual_pairs)],
-                    config_mod.log_dir(),
-                ))
-                actual_pairs = [(move.source.path, move.target) for move in frozen_moves]
+                    statuses.append(
+                        "unchanged"
+                        if move.skipped
+                        else "conflict-resolved"
+                        if actual != requested
+                        else "ready"
+                    )
+                frozen_moves = tuple(
+                    build_absolute_moves(
+                        absolute_items,
+                        [
+                            (source.path, os.path.abspath(target))
+                            for source, (_, target) in zip(
+                                self._source_entries, actual_pairs
+                            )
+                        ],
+                        config_mod.log_dir(),
+                    )
+                )
+                actual_pairs = [
+                    (move.source.path, move.target) for move in frozen_moves
+                ]
                 template = FrozenTemplatePlan(
                     editable_lines=self._planned_lines,
                     requested_targets=tuple(move.target for move in requested_moves),
                     actual_targets=tuple(move.target for move in frozen_moves),
                     statuses=tuple(statuses),
-                    source_identities=tuple(source.identity for source in self._source_entries),
-                    execution_pairs=tuple((move.source.path, move.target) for move in frozen_moves),
+                    source_identities=tuple(
+                        source.identity for source in self._source_entries
+                    ),
+                    execution_pairs=tuple(
+                        (move.source.path, move.target) for move in frozen_moves
+                    ),
                     context=self.batch_context,
                     compiled=self._compiled,
                     moves=frozen_moves,
@@ -1419,7 +1491,9 @@ class RenamePipeline:
                 if debug_log.is_enabled():
                     ready_count = sum(1 for s in statuses if s == "ready")
                     unchanged_count = sum(1 for s in statuses if s == "unchanged")
-                    conflict_count = sum(1 for s in statuses if s == "conflict-resolved")
+                    conflict_count = sum(
+                        1 for s in statuses if s == "conflict-resolved"
+                    )
                     debug_log.event(
                         "pipeline",
                         f"plan_editor_mode frozen_template_plan total={len(statuses)} "
@@ -1428,37 +1502,67 @@ class RenamePipeline:
                     )
                 pairs = actual_pairs
             elif self.absolute:
-                moves = tuple(build_absolute_moves(cast(list[AbsoluteItem], items), pairs,
-                                                   config_mod.log_dir()))
-            preview = (tuple(preview_rows(items, pairs, self.cfg))
-                       if self.cfg.preview.diff or self.cfg.preview.distance else None)
-            return PlanOutcome(tuple(items), tuple(pairs), self._template_detected,
-                               template, preview, temp_path, moves)
+                moves = tuple(
+                    build_absolute_moves(
+                        cast(list[AbsoluteItem], items), pairs, config_mod.log_dir()
+                    )
+                )
+            preview = (
+                tuple(preview_rows(items, pairs, self.cfg))
+                if self.cfg.preview.diff or self.cfg.preview.distance
+                else None
+            )
+            return PlanOutcome(
+                tuple(items),
+                tuple(pairs),
+                self._template_detected,
+                template,
+                preview,
+                temp_path,
+                moves,
+            )
         except (ValueError, OSError) as exc:
             raise PipelineError(str(exc)) from exc
         finally:
             if temp_path:
                 self._cleanup_temp(temp_path)
 
-    def execute_plan(self, outcome: PlanOutcome, *, confirmed: bool = False,
-                     selected_indexes: list[int] | None = None) -> RenameResult:
+    def execute_plan(
+        self,
+        outcome: PlanOutcome,
+        *,
+        confirmed: bool = False,
+        selected_indexes: list[int] | None = None,
+    ) -> RenameResult:
         if outcome.template_detected and not confirmed:
             raise PipelineError("Template execution requires explicit confirmation")
         selected_moves = None
         if outcome.template_plan:
             plan = outcome.template_plan
-            indexes = list(range(len(plan.moves))) if selected_indexes is None else selected_indexes
-            if len(set(indexes)) != len(indexes) or any(index < 0 or index >= len(plan.moves) for index in indexes):
+            indexes = (
+                list(range(len(plan.moves)))
+                if selected_indexes is None
+                else selected_indexes
+            )
+            if len(set(indexes)) != len(indexes) or any(
+                index < 0 or index >= len(plan.moves) for index in indexes
+            ):
                 raise PipelineError(tr("无效的计划选择"))
             selected_moves = [plan.moves[index] for index in indexes]
-            items = [AbsoluteItem(move.source, is_dir=outcome.items[index].is_dir)
-                     for index, move in zip(indexes, selected_moves)]
+            items = [
+                AbsoluteItem(move.source, is_dir=outcome.items[index].is_dir)
+                for index, move in zip(indexes, selected_moves)
+            ]
             try:
                 # Check every selected row, including requested targets that
                 # were resolved to a suffix, before beginning any filesystem move.
                 for originals in (plan.requested_moves, plan.moves):
                     expected = [originals[index] for index in indexes]
-                    current = build_absolute_moves(items, [(move.source.path, move.target) for move in expected], config_mod.log_dir())
+                    current = build_absolute_moves(
+                        items,
+                        [(move.source.path, move.target) for move in expected],
+                        config_mod.log_dir(),
+                    )
                     if any(
                         new.source.identity != old.source.identity
                         or new.parent != old.parent
@@ -1469,12 +1573,21 @@ class RenamePipeline:
                         for new, old in zip(current, expected)
                     ):
                         raise ValueError(tr("源路径或目标路径状态已变化"))
-                moving = {move.source.key for move in selected_moves if not move.skipped}
+                moving = {
+                    move.source.key for move in selected_moves if not move.skipped
+                }
                 for move in selected_moves:
-                    if move.occupant is not None and not move.skipped and not move.case_only and move.key not in moving:
+                    if (
+                        move.occupant is not None
+                        and not move.skipped
+                        and not move.case_only
+                        and move.key not in moving
+                    ):
                         raise ValueError("selection leaves a target occupied")
             except (OSError, ValueError) as exc:
-                raise PipelineError(f"Frozen plan is stale; generate a new preview: {exc}") from exc
+                raise PipelineError(
+                    f"Frozen plan is stale; generate a new preview: {exc}"
+                ) from exc
         if self.absolute or outcome.template_plan:
             moves = selected_moves if selected_moves is not None else outcome.moves
             if any(not move.skipped for move in moves):
@@ -1528,16 +1641,21 @@ class RenamePipeline:
         """编辑器模式全流程（流程 1）。dry_run 仅预览（差异/距离）不执行。"""
         plan = self.plan_editor_mode(raw_paths)
         outcome = PipelineOutcome(
-            pairs=list(plan.pairs), preview=list(plan.preview) if plan.preview else None,
-            dry_run=dry_run, temp_path=plan.temp_path,
-            template_detected=plan.template_detected, template_plan=plan.template_plan,
+            pairs=list(plan.pairs),
+            preview=list(plan.preview) if plan.preview else None,
+            dry_run=dry_run,
+            temp_path=plan.temp_path,
+            template_detected=plan.template_detected,
+            template_plan=plan.template_plan,
         )
         confirmed = False
         if plan.template_detected:
             if self.confirm_template is not None:
                 confirmed = self.confirm_template(plan, dry_run)
             elif not dry_run:
-                raise PipelineError("Template execution requires explicit confirmation capability")
+                raise PipelineError(
+                    "Template execution requires explicit confirmation capability"
+                )
             if not dry_run and not confirmed:
                 return outcome
         if not dry_run:

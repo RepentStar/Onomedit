@@ -47,7 +47,9 @@ def test_pipeline_exposes_frozen_template_plan_and_unexpanded_editable_rows(
     assert source.exists()
 
 
-def test_source_disappearing_during_snapshot_raises_pipeline_error(tmp_path, monkeypatch):
+def test_source_disappearing_during_snapshot_raises_pipeline_error(
+    tmp_path, monkeypatch
+):
     source = _source(tmp_path)
 
     def missing_source(_path):
@@ -62,9 +64,7 @@ def test_source_disappearing_during_snapshot_raises_pipeline_error(tmp_path, mon
     assert source.exists()
 
 
-def test_escaped_dollar_is_compiled_without_triggering_template_confirmation(
-    tmp_path
-):
+def test_escaped_dollar_is_compiled_without_triggering_template_confirmation(tmp_path):
     source = _source(tmp_path)
     outcome = RenamePipeline(_config(tmp_path)).plan_editor_mode(
         [str(source)], edited_lines=["price-$$100"]
@@ -111,9 +111,9 @@ def test_suffix_is_frozen_reserving_other_targets_and_sources(tmp_path):
     sources = [_source(tmp_path, name) for name in ("a.jpg", "b.jpg", "goal (1).jpg")]
     _source(tmp_path, "goal.jpg")
     pipeline = RenamePipeline(_config(tmp_path))
-    outcome = pipeline.plan_editor_mode(list(map(str, sources)), edited_lines=[
-        '${"goal"}', "goal (2)", "other"
-    ])
+    outcome = pipeline.plan_editor_mode(
+        list(map(str, sources)), edited_lines=['${"goal"}', "goal (2)", "other"]
+    )
 
     plan = outcome.template_plan
     assert plan.requested_targets[0] == str(tmp_path / "goal.jpg")
@@ -129,9 +129,9 @@ def test_stale_plan_preflights_entire_batch_before_any_move(
     a, b = _source(tmp_path, "a.jpg"), _source(tmp_path, "b.jpg")
     occupied = _source(tmp_path, "occupied.jpg")
     pipeline = RenamePipeline(_config(tmp_path))
-    outcome = pipeline.plan_editor_mode([str(a), str(b)], edited_lines=[
-        '${"first"}', "occupied"
-    ])
+    outcome = pipeline.plan_editor_mode(
+        [str(a), str(b)], edited_lines=['${"first"}', "occupied"]
+    )
     target = tmp_path / "occupied (1).jpg"
     if change == "source":
         b.unlink()
@@ -182,29 +182,34 @@ def test_mixed_template_plain_row_keeps_ordinary_stem_sanitization(tmp_path):
 
     ordinary = pipeline.plan_editor_mode([str(sources[1])], edited_lines=["bad/name"])
     mixed = RenamePipeline(_config(tmp_path)).plan_editor_mode(
-        list(map(str, sources)), edited_lines=['${seq(width=2)}', "bad/name"]
+        list(map(str, sources)), edited_lines=["${seq(width=2)}", "bad/name"]
     )
 
     assert ordinary.pairs[0][1] == str(tmp_path / "bad_name.jpg")
     assert mixed.pairs[1][1] == ordinary.pairs[0][1]
 
 
-@pytest.mark.parametrize("lines", [
-    ['${"same"}', "same"], ['${unknown()}', "ok"], ['${""}', "ok"]
-])
+@pytest.mark.parametrize(
+    "lines", [['${"same"}', "same"], ["${unknown()}", "ok"], ['${""}', "ok"]]
+)
 def test_invalid_batch_is_rejected_without_moves(tmp_path, lines):
     sources = [_source(tmp_path, name) for name in ("a.jpg", "b.jpg")]
     with pytest.raises(PipelineError):
-        RenamePipeline(_config(tmp_path)).plan_editor_mode(list(map(str, sources)), edited_lines=lines)
+        RenamePipeline(_config(tmp_path)).plan_editor_mode(
+            list(map(str, sources)), edited_lines=lines
+        )
     assert all(path.exists() for path in sources)
 
 
-@pytest.mark.parametrize("path_type,text,expected", [
-    ("stem", '${replace(stem,"photo","v.2")}', "v.2.jpg"),
-    ("name", '${upper(stem)}${ext}', "PHOTO.jpg"),
-    ("ext", '.${lower("PNG")}', "photo.png"),
-    ("stem", '${"a:b. "}', "a_b.jpg"),
-])
+@pytest.mark.parametrize(
+    "path_type,text,expected",
+    [
+        ("stem", '${replace(stem,"photo","v.2")}', "v.2.jpg"),
+        ("name", "${upper(stem)}${ext}", "PHOTO.jpg"),
+        ("ext", '.${lower("PNG")}', "photo.png"),
+        ("stem", '${"a:b. "}', "a_b.jpg"),
+    ],
+)
 def test_expand_before_path_mapping_and_sanitize(tmp_path, path_type, text, expected):
     source = _source(tmp_path)
     outcome = RenamePipeline(_config(tmp_path, path_type=path_type)).plan_editor_mode(
@@ -217,7 +222,9 @@ def test_full_sanitize_is_segment_wise_and_keeps_separators(tmp_path):
     source = _source(tmp_path)
     cfg = _config(tmp_path, path_type="full")
     text = str(tmp_path / '${"bad?dir"}' / '${"bad:name.jpg"}')
-    outcome = RenamePipeline(cfg, absolute=True).plan_editor_mode([str(source)], edited_lines=[text])
+    outcome = RenamePipeline(cfg, absolute=True).plan_editor_mode(
+        [str(source)], edited_lines=[text]
+    )
     assert outcome.pairs == ((str(source), str(tmp_path / "bad_dir" / "bad_name.jpg")),)
 
 
@@ -227,16 +234,25 @@ def test_full_template_target_still_requires_absolute_path(tmp_path, target):
     if target == "ROOT":
         target = str(tmp_path.anchor) + '${""}'
     with pytest.raises(PipelineError):
-        RenamePipeline(_config(tmp_path, path_type="full"), absolute=True).plan_editor_mode(
-            [str(source)], edited_lines=[target]
-        )
+        RenamePipeline(
+            _config(tmp_path, path_type="full"), absolute=True
+        ).plan_editor_mode([str(source)], edited_lines=[target])
 
 
 def test_auto_rules_generate_templates_independent_of_envvar_switch(tmp_path):
     source = _source(tmp_path)
-    cfg = _config(tmp_path, enable_envvars=False, auto_rules=[
-        Rule(scope="stem", kind="replace", find="photo", replace='${replace(stem,"photo","v.2")}')
-    ])
+    cfg = _config(
+        tmp_path,
+        enable_envvars=False,
+        auto_rules=[
+            Rule(
+                scope="stem",
+                kind="replace",
+                find="photo",
+                replace='${replace(stem,"photo","v.2")}',
+            )
+        ],
+    )
     outcome = RenamePipeline(cfg).plan_editor_mode([str(source)])
     assert outcome.template_detected
     assert outcome.pairs[0][1] == str(tmp_path / "v.2.jpg")
@@ -255,11 +271,15 @@ def test_metadata_now_clipboard_and_entry_identity_are_snapshotted_before_editor
     def edit(command, path, signature, **kwargs):
         clipboard[0] = "after"
         source.write_text("much longer content")
-        path.write_text('${clipboard()}-${size}-${date(now,"yyyy.MM.dd")}\n', encoding="utf-8")
+        path.write_text(
+            '${clipboard()}-${size}-${date(now,"yyyy.MM.dd")}\n', encoding="utf-8"
+        )
 
     monkeypatch.setattr("onomedit.core.editor.launch_and_wait", edit)
     outcome = pipeline.plan_editor_mode([str(source)])
-    assert outcome.pairs[0][1] == str(tmp_path / f"before-{original_size}-{pipeline.batch_now:%Y.%m.%d}.jpg")
+    assert outcome.pairs[0][1] == str(
+        tmp_path / f"before-{original_size}-{pipeline.batch_now:%Y.%m.%d}.jpg"
+    )
 
 
 def test_dangling_symlink_destination_is_occupied(tmp_path):
@@ -284,10 +304,14 @@ def test_selection_cannot_leave_source_dependency_occupied(tmp_path, isolated_co
     assert a.exists() and b.exists()
 
 
-def test_selected_independent_rows_keep_original_sequence_allocations(tmp_path, isolated_config):
+def test_selected_independent_rows_keep_original_sequence_allocations(
+    tmp_path, isolated_config
+):
     a, b = _source(tmp_path, "a.jpg"), _source(tmp_path, "b.jpg")
     pipeline = RenamePipeline(_config(tmp_path))
-    outcome = pipeline.plan_editor_mode([str(a), str(b)], edited_lines=['${seq()}', '${seq()}'])
+    outcome = pipeline.plan_editor_mode(
+        [str(a), str(b)], edited_lines=["${seq()}", "${seq()}"]
+    )
     result = pipeline.execute_plan(outcome, confirmed=True, selected_indexes=[1])
     assert result.success == [(str(b), str(tmp_path / "2.jpg"))]
     assert a.exists()
@@ -309,6 +333,7 @@ def test_target_race_during_execution_never_selects_another_suffix(
     tmp_path, isolated_config, monkeypatch
 ):
     from onomedit.core import pathitem
+
     source = _source(tmp_path)
     pipeline = RenamePipeline(_config(tmp_path))
     outcome = pipeline.plan_editor_mode([str(source)], edited_lines=['${"goal"}'])
@@ -333,7 +358,7 @@ def test_replaced_source_during_editor_aborts_planning(tmp_path, monkeypatch):
     def edit(command, path, signature, **kwargs):
         source.unlink()
         source.mkdir()
-        path.write_text('${stem}-renamed\n', encoding="utf-8")
+        path.write_text("${stem}-renamed\n", encoding="utf-8")
 
     monkeypatch.setattr("onomedit.core.editor.launch_and_wait", edit)
     with pytest.raises(PipelineError):
@@ -349,7 +374,9 @@ def test_raw_template_output_does_not_run_legacy_substitution_again(tmp_path):
     assert outcome.pairs[0][1] == str(tmp_path / "_n_.jpg")
 
 
-def test_relative_source_frozen_execution_pairs_equal_actual_moves(tmp_path, monkeypatch, isolated_config):
+def test_relative_source_frozen_execution_pairs_equal_actual_moves(
+    tmp_path, monkeypatch, isolated_config
+):
     source = _source(tmp_path)
     monkeypatch.chdir(tmp_path)
     pipeline = RenamePipeline(_config(tmp_path))
@@ -360,7 +387,12 @@ def test_relative_source_frozen_execution_pairs_equal_actual_moves(tmp_path, mon
 
 def test_expression_created_by_rule_in_another_scope_is_detected(tmp_path):
     source = _source(tmp_path)
-    cfg = _config(tmp_path, auto_rules=[Rule(scope="ext", kind="replace", find=".jpg", replace='.${lower("PNG")}')])
+    cfg = _config(
+        tmp_path,
+        auto_rules=[
+            Rule(scope="ext", kind="replace", find=".jpg", replace='.${lower("PNG")}')
+        ],
+    )
     outcome = RenamePipeline(cfg).plan_editor_mode([str(source)])
     assert outcome.template_detected
     assert outcome.template_plan.editable_lines[0].endswith('photo.${lower("PNG")}')
@@ -377,9 +409,7 @@ def test_expression_created_by_rule_in_another_scope_is_detected(tmp_path):
         "$${uuid()}",
     ],
 )
-def test_apply_rules_false_keeps_templates_and_double_dollar_verbatim(
-    tmp_path, edited
-):
+def test_apply_rules_false_keeps_templates_and_double_dollar_verbatim(tmp_path, edited):
     source = _source(tmp_path)
     cfg = _config(tmp_path, apply_rules=False, enable_envvars=False)
     outcome = RenamePipeline(cfg).plan_editor_mode([str(source)], edited_lines=[edited])
@@ -417,7 +447,9 @@ def test_apply_rules_false_full_allows_relative_and_absolute_still_validates(tmp
     )
     assert rel_outcome.template_detected is False
     assert rel_outcome.template_plan is None
-    assert rel_outcome.pairs == ((str(source), str(Path("sub") / "${seq()}-$$100.jpg")),)
+    assert rel_outcome.pairs == (
+        (str(source), str(Path("sub") / "${seq()}-$$100.jpg")),
+    )
 
     # --absolute still enforces validate_target while keeping ${...} and $$ literal
     abs_cfg = _config(tmp_path, apply_rules=False, path_type="full")
@@ -481,9 +513,10 @@ def test_full_template_directory_dependency_is_rejected(tmp_path):
     a, b = _source(tmp_path, "a.jpg"), _source(tmp_path, "b.jpg")
     pipeline = RenamePipeline(_config(tmp_path, path_type="full"), absolute=True)
     with pytest.raises(PipelineError):
-        pipeline.plan_editor_mode([str(a), str(b)], edited_lines=[
-            str(tmp_path / '${"new"}'), str(tmp_path / "new" / "b.jpg")
-        ])
+        pipeline.plan_editor_mode(
+            [str(a), str(b)],
+            edited_lines=[str(tmp_path / '${"new"}'), str(tmp_path / "new" / "b.jpg")],
+        )
 
 
 def test_parent_path_is_literal_in_stem_mode(tmp_path):
@@ -509,9 +542,9 @@ def test_template_error_columns_refer_to_editable_line(tmp_path):
 def test_template_result_cannot_introduce_path_segments(tmp_path, scope):
     source = _source(tmp_path)
     with pytest.raises(PipelineError):
-        RenamePipeline(_config(tmp_path, path_type=scope), clipboard_text="sub/path").plan_editor_mode(
-            [str(source)], edited_lines=['${clipboard()}']
-        )
+        RenamePipeline(
+            _config(tmp_path, path_type=scope), clipboard_text="sub/path"
+        ).plan_editor_mode([str(source)], edited_lines=["${clipboard()}"])
 
 
 def test_stem_escape_with_dot_in_literal_expression_preserves_line(tmp_path):
@@ -525,7 +558,7 @@ def test_stem_escape_with_dot_in_literal_expression_preserves_line(tmp_path):
 
 
 def test_parent_literal_expression_does_not_trigger_template_batch(tmp_path):
-    parent = tmp_path / 'archive-${unknown()}'
+    parent = tmp_path / "archive-${unknown()}"
     parent.mkdir()
     source = _source(parent)
     outcome = RenamePipeline(_config(tmp_path)).plan_editor_mode(
@@ -534,14 +567,19 @@ def test_parent_literal_expression_does_not_trigger_template_batch(tmp_path):
     assert outcome.template_detected is False
 
 
-@pytest.mark.parametrize("scope,source_name,text,expected", [
-    ("stem", "photo", "new.version", "new.version"),
-    ("stem", "photo", '${"new"}.version', "new.version"),
-    ("stem", "photo.jpg", '${"new"}.version', "new.version.jpg"),
-    ("ext", "photo.jpg", "png", "photopng"),
-    ("ext", "photo.jpg", '${"png"}', "photopng"),
-])
-def test_raw_editable_field_preserves_path_type_semantics(tmp_path, scope, source_name, text, expected):
+@pytest.mark.parametrize(
+    "scope,source_name,text,expected",
+    [
+        ("stem", "photo", "new.version", "new.version"),
+        ("stem", "photo", '${"new"}.version', "new.version"),
+        ("stem", "photo.jpg", '${"new"}.version', "new.version.jpg"),
+        ("ext", "photo.jpg", "png", "photopng"),
+        ("ext", "photo.jpg", '${"png"}', "photopng"),
+    ],
+)
+def test_raw_editable_field_preserves_path_type_semantics(
+    tmp_path, scope, source_name, text, expected
+):
     source = _source(tmp_path, source_name)
     outcome = RenamePipeline(_config(tmp_path, path_type=scope)).plan_editor_mode(
         [str(source)], edited_lines=[text]
@@ -549,7 +587,9 @@ def test_raw_editable_field_preserves_path_type_semantics(tmp_path, scope, sourc
     assert outcome.pairs[0][1] == str(tmp_path / expected)
 
 
-def test_relative_source_context_parent_is_original_directory_name(tmp_path, monkeypatch):
+def test_relative_source_context_parent_is_original_directory_name(
+    tmp_path, monkeypatch
+):
     source = _source(tmp_path)
     monkeypatch.chdir(tmp_path)
     outcome = RenamePipeline(_config(tmp_path)).plan_editor_mode(
@@ -563,7 +603,9 @@ def test_legacy_config_switch_does_not_disable_new_template_compilation(tmp_path
     cfg = config_mod.from_dict({"enable_envvars": False, "editor": "fake"})
     cfg.open_editor = False
     cfg.expand_subdirs = False
-    outcome = RenamePipeline(cfg).plan_editor_mode([str(source)], edited_lines=["${upper(stem)}"])
+    outcome = RenamePipeline(cfg).plan_editor_mode(
+        [str(source)], edited_lines=["${upper(stem)}"]
+    )
     assert cfg.enable_envvars is False
     assert outcome.template_detected
 
@@ -573,7 +615,9 @@ def test_actual_parent_replacement_invalidates_entire_plan(tmp_path, isolated_co
     parent.mkdir()
     a, b = _source(parent, "a.jpg"), _source(parent, "b.jpg")
     pipeline = RenamePipeline(_config(tmp_path))
-    outcome = pipeline.plan_editor_mode([str(a), str(b)], edited_lines=['${"first"}', "second"])
+    outcome = pipeline.plan_editor_mode(
+        [str(a), str(b)], edited_lines=['${"first"}', "second"]
+    )
     parent.rename(tmp_path / "saved")
     parent.mkdir()
     _source(parent, "a.jpg")
@@ -584,11 +628,21 @@ def test_actual_parent_replacement_invalidates_entire_plan(tmp_path, isolated_co
     assert not (parent / "first.jpg").exists()
 
 
-def test_preserved_extension_template_syntax_stays_literal_with_other_scope_rules(tmp_path):
+def test_preserved_extension_template_syntax_stays_literal_with_other_scope_rules(
+    tmp_path,
+):
     source = _source(tmp_path, "photo.${uuid()}")
-    cfg = _config(tmp_path, auto_rules=[Rule(
-        scope="ext", kind="replace", find="missing", replace="${random_digits()}"
-    )])
+    cfg = _config(
+        tmp_path,
+        auto_rules=[
+            Rule(
+                scope="ext",
+                kind="replace",
+                find="missing",
+                replace="${random_digits()}",
+            )
+        ],
+    )
     outcome = RenamePipeline(cfg).plan_editor_mode([str(source)], edited_lines=["new"])
     assert not outcome.template_detected
     assert outcome.pairs[0][1] == str(tmp_path / "new.${uuid()}")
@@ -596,11 +650,14 @@ def test_preserved_extension_template_syntax_stays_literal_with_other_scope_rule
 
 def test_plain_rule_outside_edit_scope_keeps_template_diagnostics_local(tmp_path):
     source = _source(tmp_path)
-    cfg = _config(tmp_path, auto_rules=[Rule(
-        scope="ext", kind="replace", find=".jpg", replace=".png"
-    )])
+    cfg = _config(
+        tmp_path,
+        auto_rules=[Rule(scope="ext", kind="replace", find=".jpg", replace=".png")],
+    )
     with pytest.raises(PipelineError) as caught:
-        RenamePipeline(cfg).plan_editor_mode([str(source)], edited_lines=["${unknown()}"])
+        RenamePipeline(cfg).plan_editor_mode(
+            [str(source)], edited_lines=["${unknown()}"]
+        )
     assert caught.value.__cause__.column_start == 1
 
 

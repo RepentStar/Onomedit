@@ -40,5 +40,25 @@ dev = [
     "nuitka>=4.1.3",
     "ordered-set>=4.1.0",
     "pytest>=9.1.1",
+    "ruff>=0.16.4",
     "zstandard>=0.25.0",
 ]
+
+[tool.ruff]
+line-length = 88
+target-version = "py311"
+extend-exclude = ["demos", "dist"]
+
+[tool.ruff.lint]
+# E/W: pycodestyle, F: pyflakes, I: import 排序, UP: 过时写法
+select = ["E4", "E7", "E9", "W", "F", "I", "UP"]
+# E731: 排序 key 等场景允许 lambda 赋值
+ignore = ["E731"]
+
+[tool.ruff.lint.per-file-ignores]
+# 脚本需先 reconfigure stdout 再导入 onomedit
+"scripts/*" = ["E402"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"

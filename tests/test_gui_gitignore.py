@@ -62,11 +62,7 @@ def test_refresh_filters_expanded_gitignored_items(tmp_path, respect_gitignore):
     window = _window(root, depth=3, respect_gitignore=respect_gitignore)
 
     assert window._refresh() == 3
-    expected = (
-        {str(paths[0])}
-        if respect_gitignore
-        else {str(path) for path in paths}
-    )
+    expected = {str(paths[0])} if respect_gitignore else {str(path) for path in paths}
     assert set(window.listbox.items) == expected
 
 
@@ -84,7 +80,9 @@ def test_refresh_filters_selected_ignored_directory_at_zero_depth(tmp_path):
     assert window.listbox.items == []
 
 
-def test_async_refresh_discards_stale_generation_and_clear_cancels(tmp_path, monkeypatch):
+def test_async_refresh_discards_stale_generation_and_clear_cancels(
+    tmp_path, monkeypatch
+):
     import threading
 
     first_started = threading.Event()
@@ -118,7 +116,12 @@ def test_async_refresh_discards_stale_generation_and_clear_cancels(tmp_path, mon
         if calls["n"] == 1:
             first_started.set()
             release_first.wait(timeout=5)
-            return [window.cfg and __import__("onomedit.core.pathitem", fromlist=["PathItem"]).PathItem(str(a))]
+            return [
+                window.cfg
+                and __import__(
+                    "onomedit.core.pathitem", fromlist=["PathItem"]
+                ).PathItem(str(a))
+            ]
         return real_collect(self, [str(b)], False, depth, cfg=cfg)
 
     monkeypatch.setattr(MainWindow, "_collect_display_items", slow_then_fast)
@@ -645,7 +648,9 @@ def test_overlapping_dirs_case_dupes_cancel_picker_start_and_sync_error(
             assert window._status.text == "已添加 0 项，共 1 项"
 
         # Cancelling _pick_files or empty _on_drop is a no-op and preserves status.
-        window.root = SimpleNamespace(tk=SimpleNamespace(splitlist=lambda data: tuple(data)))
+        window.root = SimpleNamespace(
+            tk=SimpleNamespace(splitlist=lambda data: tuple(data))
+        )
         window._status.text = "设置已保存"
         monkeypatch.setattr(app_mod.filedialog, "askopenfilenames", lambda **_kw: "")
         window._pick_files()

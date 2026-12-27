@@ -110,9 +110,7 @@ def _open_debug_file(path: Path) -> TextIO:
     except BaseException:
         os.close(fd)
         raise
-    return os.fdopen(
-        fd, "a", encoding="utf-8", errors="backslashreplace", newline="\n"
-    )
+    return os.fdopen(fd, "a", encoding="utf-8", errors="backslashreplace", newline="\n")
 
 
 def _sanitize_single_line(text: str) -> str:
@@ -212,7 +210,13 @@ def start_session(
     若 ``file_path`` 打开失败，返回错误描述字符串但不抛异常；
     当 ``console_stderr=True`` 时仍保持 stderr 输出正常工作。
     """
-    global _enabled, _console_stderr, _file, _file_path, _file_error_reported, _session_start
+    global \
+        _enabled, \
+        _console_stderr, \
+        _file, \
+        _file_path, \
+        _file_error_reported, \
+        _session_start
     init_error: str | None = None
     with _lock:
         _close_file_quietly_locked()
@@ -267,7 +271,13 @@ def start_session(
 
 def end_session(exit_code: int = 0) -> None:
     """写入会话结束标记、刷盘关闭文件句柄并重置状态。"""
-    global _enabled, _console_stderr, _file, _file_path, _file_error_reported, _session_start
+    global \
+        _enabled, \
+        _console_stderr, \
+        _file, \
+        _file_path, \
+        _file_error_reported, \
+        _session_start
     with _lock:
         if not _enabled and _file is None and not _console_stderr:
             return
@@ -357,7 +367,13 @@ def log(
 
 def reset() -> None:
     """静默关闭句柄并重置全部全局状态（供测试隔离清理使用）。"""
-    global _enabled, _console_stderr, _file, _file_path, _file_error_reported, _session_start
+    global \
+        _enabled, \
+        _console_stderr, \
+        _file, \
+        _file_path, \
+        _file_error_reported, \
+        _session_start
     with _lock:
         _close_file_quietly_locked()
         _enabled = False

@@ -49,7 +49,17 @@ def test_unique_path_keeps_extension(tmp_path):
 
 
 def test_reserved_names_extended_and_trailing_space_before_dot():
-    for name in ("CONIN$", "CONOUT$", "conin$", "COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³"):
+    for name in (
+        "CONIN$",
+        "CONOUT$",
+        "conin$",
+        "COM¹",
+        "COM²",
+        "COM³",
+        "LPT¹",
+        "LPT²",
+        "LPT³",
+    ):
         assert sanitize_name(name) == f"_{name}"
         assert sanitize_name(f"{name}.txt") == f"_{name}.txt"
     assert sanitize_name("CON .txt") == "_CON .txt"

@@ -1,5 +1,5 @@
 from dataclasses import FrozenInstanceError, replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
@@ -7,8 +7,7 @@ from onomedit.core.template.context import BatchContext, ProjectContext
 from onomedit.core.template.evaluator import compile_batch
 from onomedit.core.template.types import TemplateError
 
-
-NOW = datetime(2026, 12, 14, 9, 5, 6, 123000, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 14, 9, 5, 6, 123000, tzinfo=UTC)
 
 
 def project(index=1, *, value="photo", stem="photo", name="photo.jpg", ext=".jpg"):
@@ -73,7 +72,9 @@ def test_rejects_excessive_expression_length_and_nesting():
     with pytest.raises(TemplateError):
         compile_batch(["${" + "a" * 5000 + "}"], context(project()))
     with pytest.raises(TemplateError):
-        compile_batch(["${" + "upper(" * 20 + '"x"' + ")" * 20 + "}"], context(project()))
+        compile_batch(
+            ["${" + "upper(" * 20 + '"x"' + ")" * 20 + "}"], context(project())
+        )
 
 
 def test_expression_length_limit_accepts_4096_and_rejects_4097_characters():
@@ -97,7 +98,7 @@ def test_sequences_reuse_value_within_row_and_keep_named_counters_independent():
 
 
 def test_sparse_sequence_use_does_not_consume_missing_row():
-    lines = ['${seq(width=2)}', "plain", '${seq(width=2)}']
+    lines = ["${seq(width=2)}", "plain", "${seq(width=2)}"]
     ctx = context(project(1), project(2), project(3))
 
     assert compile_batch(lines, ctx).evaluate() == ["01", "plain", "02"]
@@ -121,9 +122,7 @@ class FixedRandom:
 
 
 def test_injected_random_source_is_used_once_during_evaluation():
-    batch = compile_batch(
-        ['${random_digits(length=4)}-${uuid()}'], context(project())
-    )
+    batch = compile_batch(["${random_digits(length=4)}-${uuid()}"], context(project()))
 
     assert batch.evaluate(random_source=FixedRandom()) == [
         "0042-00000000-0000-0000-0000-000000000001"
@@ -145,7 +144,9 @@ def test_padding_rejects_huge_width_before_allocating(function):
     if function == "pad":
         named["value"] = {"type": ValueType.STRING, "value": "x"}
     with pytest.raises(FunctionError, match="width|long|limit"):
-        convert_text(function, [], named, FixedRandom(), context(project()), project(), {})
+        convert_text(
+            function, [], named, FixedRandom(), context(project()), project(), {}
+        )
 
 
 @pytest.mark.parametrize("ignore_case", [False, True])
@@ -155,11 +156,17 @@ def test_replace_rejects_expansion_above_limit_inside_function(ignore_case):
 
     named = {
         key: {"type": ValueType.STRING, "value": value}
-        for key, value in {"value": "a" * 1000, "find": "a", "replacement": "b" * 1000}.items()
+        for key, value in {
+            "value": "a" * 1000,
+            "find": "a",
+            "replacement": "b" * 1000,
+        }.items()
     }
     named["ignore_case"] = {"type": ValueType.BOOLEAN, "value": ignore_case}
     with pytest.raises(FunctionError, match="long|limit"):
-        convert_text("replace", [], named, FixedRandom(), context(project()), project(), {})
+        convert_text(
+            "replace", [], named, FixedRandom(), context(project()), project(), {}
+        )
 
 
 @pytest.mark.parametrize("format_expression", ['"YYYY-MM-dd"', 'upper("yyyy")', "stem"])
@@ -170,9 +177,13 @@ def test_bad_date_in_later_row_fails_compile_before_randomness(format_expression
     assert caught.value.row == 2
 
 
-@pytest.mark.parametrize("second", [
-    '${seq("x", 2, 2, 1)}', '${seq(name="x", start=2, width=2)}',
-])
+@pytest.mark.parametrize(
+    "second",
+    [
+        '${seq("x", 2, 2, 1)}',
+        '${seq(name="x", start=2, width=2)}',
+    ],
+)
 def test_positional_sequence_settings_are_checked_during_compile(second):
     with pytest.raises(TemplateError, match="consistent"):
         compile_batch(['${seq("x", 1, 2, 1)}', second], context(project(1), project(2)))
@@ -183,14 +194,22 @@ def test_positional_sequence_names_remain_independent():
     assert batch.evaluate() == ["1-10"]
 
 
-@pytest.mark.parametrize("expression", [
-    'seq(step=0)', 'seq(width=-1)', 'seq(width=100000000000000000000)',
-    'random_digits(length=0)', 'random_digits(65)',
-    'pad(stem, 2, fill="xx")', 'pad(stem, 2, align="invalid")',
-    'pad(stem, -1)', 'pad(stem, 100000000000000000000)',
-    'pad(stem, 2, fill=upper("ab"))',
-    'replace(stem, "a", "bb", ignore_case=true)',
-])
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "seq(step=0)",
+        "seq(width=-1)",
+        "seq(width=100000000000000000000)",
+        "random_digits(length=0)",
+        "random_digits(65)",
+        'pad(stem, 2, fill="xx")',
+        'pad(stem, 2, align="invalid")',
+        "pad(stem, -1)",
+        "pad(stem, 100000000000000000000)",
+        'pad(stem, 2, fill=upper("ab"))',
+        'replace(stem, "a", "bb", ignore_case=true)',
+    ],
+)
 def test_static_function_constraints_fail_before_evaluation(expression):
     # Frozen context is available to pure expressions during compilation.
     ctx = context(replace(project(), stem="a" * 65536))
@@ -201,16 +220,16 @@ def test_static_function_constraints_fail_before_evaluation(expression):
 def test_context_dependent_width_is_checked_before_evaluation():
     ctx = context(replace(project(), size=10**100))
     with pytest.raises(TemplateError, match="width|limit|long"):
-        compile_batch(['${uuid()}-${pad(stem, size)}'], ctx)
+        compile_batch(["${uuid()}-${pad(stem, size)}"], ctx)
 
 
 def test_context_dependent_sequence_settings_are_checked_across_rows():
     ctx = context(replace(project(1), size=1), replace(project(2), size=2))
     with pytest.raises(TemplateError, match="consistent"):
-        compile_batch(['${seq(start=size)}', '${seq(start=size)}'], ctx)
+        compile_batch(["${seq(start=size)}", "${seq(start=size)}"], ctx)
 
 
-@pytest.mark.parametrize("source", ['${é}', '${stemé}', '${upper(stem, é="x")}'])
+@pytest.mark.parametrize("source", ["${é}", "${stemé}", '${upper(stem, é="x")}'])
 def test_parser_rejects_unicode_identifiers(source):
     from onomedit.core.template.parser import parse_line
 
@@ -226,28 +245,57 @@ def test_valid_padding_and_replacement_at_output_boundary():
 @pytest.mark.parametrize("expression", ["true", "false", "now", "mtime", "ctime"])
 def test_nontext_final_types_fail_compile_before_earlier_random_row(expression):
     with pytest.raises(TemplateError, match="cannot output") as caught:
-        compile_batch(["${uuid()}", "${" + expression + "}"], context(project(1), project(2)))
+        compile_batch(
+            ["${uuid()}", "${" + expression + "}"], context(project(1), project(2))
+        )
     assert caught.value.row == 2
 
 
-@pytest.mark.parametrize("boundary", ["\n", "\r", "\r\n", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"])
+@pytest.mark.parametrize(
+    "boundary",
+    [
+        "\n",
+        "\r",
+        "\r\n",
+        "\v",
+        "\f",
+        "\x1c",
+        "\x1d",
+        "\x1e",
+        "\x85",
+        "\u2028",
+        "\u2029",
+    ],
+)
 def test_clipboard_rejects_every_line_boundary(boundary):
     ctx = BatchContext(now=NOW, clipboard="a" + boundary + "b", projects=(project(),))
     with pytest.raises(TemplateError, match="clipboard"):
         compile_batch(["${clipboard()}"], ctx).evaluate()
 
 
-@pytest.mark.parametrize("function, value", [
-    ("upper", "ß" * 40000), ("lower", "İ" * 40000),
-    ("title", "ß " * 22000),
-], ids=["upper", "lower", "title"])
+@pytest.mark.parametrize(
+    "function, value",
+    [
+        ("upper", "ß" * 40000),
+        ("lower", "İ" * 40000),
+        ("title", "ß " * 22000),
+    ],
+    ids=["upper", "lower", "title"],
+)
 def test_case_conversions_enforce_function_output_limit(function, value):
     from onomedit.core.template.functions import FunctionError, convert_text
     from onomedit.core.template.types import ValueType
 
     with pytest.raises(FunctionError, match="limit"):
-        convert_text(function, [], {"value": {"type": ValueType.STRING, "value": value}},
-                     FixedRandom(), context(project()), project(), {})
+        convert_text(
+            function,
+            [],
+            {"value": {"type": ValueType.STRING, "value": value}},
+            FixedRandom(),
+            context(project()),
+            project(),
+            {},
+        )
 
 
 def test_unknown_random_argument_is_validated_at_runtime():
@@ -274,10 +322,18 @@ def test_replace_with_empty_find_checks_expansion_size():
     from onomedit.core.template.functions import FunctionError, convert_text
     from onomedit.core.template.types import ValueType
 
-    named = {key: {"type": ValueType.STRING, "value": value} for key, value in
-             {"value": "a" * 1000, "find": "", "replacement": "b" * 1000}.items()}
+    named = {
+        key: {"type": ValueType.STRING, "value": value}
+        for key, value in {
+            "value": "a" * 1000,
+            "find": "",
+            "replacement": "b" * 1000,
+        }.items()
+    }
     with pytest.raises(FunctionError, match="limit"):
-        convert_text("replace", [], named, FixedRandom(), context(project()), project(), {})
+        convert_text(
+            "replace", [], named, FixedRandom(), context(project()), project(), {}
+        )
 
 
 @pytest.mark.parametrize("bad", ["%", "abc%", "%2", "%ZZ", "%+1", "% 1", "%1g"])

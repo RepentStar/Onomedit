@@ -207,7 +207,9 @@ def test_no_editor_rules_keep_collection_order_and_can_move(tmp_path, monkeypatc
         Rule(scope="stem", kind="insert", insert="${seq(width=2)}_"),
     ]
     monkeypatch.chdir(tmp_path)
-    outcome = RenamePipeline(cfg, absolute=True, confirm_template=lambda plan, dry_run: True).run_editor_mode([b.name, a.name])
+    outcome = RenamePipeline(
+        cfg, absolute=True, confirm_template=lambda plan, dry_run: True
+    ).run_editor_mode([b.name, a.name])
     assert outcome.result.success == [
         (str(b), str(dest / "01_b.txt")),
         (str(a), str(dest / "02_a.txt")),

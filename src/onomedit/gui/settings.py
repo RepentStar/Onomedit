@@ -12,7 +12,6 @@ from onomedit.core import config as config_mod
 from onomedit.core.pathitem import PATH_TYPES
 from onomedit.i18n import LANGUAGE_NAMES, SUPPORTED_LANGUAGES, set_language, tr
 
-
 _NUMERIC_FIELDS = {
     "editor_timeout": (float, "等待超时必须是数字"),
     "subdirs_depth": (int, "展开层级必须是整数"),

@@ -183,7 +183,11 @@ def test_filter_gitignored_filters_ignored_directories_and_children(tmp_path):
     (ignored / "child.txt").touch()
     kept = tmp_path / "source"
     kept.mkdir()
-    items = [PathItem(str(ignored)), PathItem(str(ignored / "child.txt")), PathItem(str(kept))]
+    items = [
+        PathItem(str(ignored)),
+        PathItem(str(ignored / "child.txt")),
+        PathItem(str(kept)),
+    ]
 
     assert collection.filter_gitignored(items) == [items[2]]
 
@@ -196,7 +200,9 @@ def test_filter_gitignored_keeps_unignored_batch(tmp_path):
     assert collection.filter_gitignored(items) == items
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows forbids newlines in directory names")
+@pytest.mark.skipif(
+    os.name == "nt", reason="Windows forbids newlines in directory names"
+)
 def test_filter_gitignored_handles_newline_in_repository_root(tmp_path):
     root = tmp_path / "repo\n"
     _init_git_repo(root)
@@ -206,7 +212,9 @@ def test_filter_gitignored_handles_newline_in_repository_root(tmp_path):
     assert collection.filter_gitignored([PathItem(str(root / "ignored.tmp"))]) == []
 
 
-def test_filter_gitignored_groups_repositories_and_caches_directories(tmp_path, monkeypatch):
+def test_filter_gitignored_groups_repositories_and_caches_directories(
+    tmp_path, monkeypatch
+):
     first = tmp_path / "first"
     second = tmp_path / "second"
     for root in (first, second):
@@ -224,7 +232,9 @@ def test_filter_gitignored_groups_repositories_and_caches_directories(tmp_path, 
         return real_run(args, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", record_run)
-    items = [PathItem(str(path)) for root in (first, second) for path in root.rglob("*.tmp")]
+    items = [
+        PathItem(str(path)) for root in (first, second) for path in root.rglob("*.tmp")
+    ]
 
     assert collection.filter_gitignored(items) == []
     assert len([args for args, _ in calls if "rev-parse" in args]) == 2
@@ -236,7 +246,8 @@ def test_filter_gitignored_groups_repositories_and_caches_directories(tmp_path, 
     batches = [(args, kwargs) for args, kwargs in calls if "check-ignore" in args]
     assert len(batches) == 2
     assert {os.path.normcase(args[2]) for args, _ in batches} == {
-        os.path.normcase(str(first)), os.path.normcase(str(second))
+        os.path.normcase(str(first)),
+        os.path.normcase(str(second)),
     }
     assert all(kwargs["input"].count(b"\0") == 40 for _, kwargs in batches)
     # The discovery cache must not leak between invocations.
@@ -255,9 +266,7 @@ def test_filter_gitignored_outside_repo_spawns_no_git(tmp_path, monkeypatch):
     monkeypatch.delenv("GIT_WORK_TREE", raising=False)
     monkeypatch.delenv("GIT_CEILING_DIRECTORIES", raising=False)
     calls = []
-    monkeypatch.setattr(
-        subprocess, "run", lambda *a, **kw: calls.append((a, kw))
-    )
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: calls.append((a, kw)))
     items = [PathItem(str(p)) for p in files]
 
     assert collection.filter_gitignored(items) == items
@@ -382,10 +391,14 @@ def test_collect_paths_prefers_literal_match_with_glob_metacharacters(tmp_path):
     assert collection.collect_paths([str(literal_brackets)], recursive=True) == [
         str(literal_brackets)
     ]
-    assert collection.collect_paths([str(literal_charclass)]) == [str(literal_charclass)]
+    assert collection.collect_paths([str(literal_charclass)]) == [
+        str(literal_charclass)
+    ]
 
 
-def test_filter_overlapping_directories_fast_path_and_realpath_cache(tmp_path, monkeypatch):
+def test_filter_overlapping_directories_fast_path_and_realpath_cache(
+    tmp_path, monkeypatch
+):
     files = [tmp_path / f"f{i}.txt" for i in range(5)]
     for path in files:
         path.write_text("x", encoding="utf-8")
@@ -466,7 +479,8 @@ def test_filter_gitignored_fails_open(tmp_path, monkeypatch, failure):
             return subprocess.CompletedProcess(args, 128, stdout=b"")
         if "check-ignore" in args:
             return subprocess.CompletedProcess(
-                args, 128 if failure == "batch" else 0,
+                args,
+                128 if failure == "batch" else 0,
                 stdout=b"ignored.tmp\0" if failure == "batch" else b"ignored.tmp",
             )
         return real_run(args, **kwargs)
@@ -476,7 +490,9 @@ def test_filter_gitignored_fails_open(tmp_path, monkeypatch, failure):
     assert collection.filter_gitignored(items) == items
 
 
-def test_filter_gitignored_failed_batch_does_not_disable_other_repositories(tmp_path, monkeypatch):
+def test_filter_gitignored_failed_batch_does_not_disable_other_repositories(
+    tmp_path, monkeypatch
+):
     first = tmp_path / "first"
     second = tmp_path / "second"
     for root in (first, second):
@@ -487,7 +503,9 @@ def test_filter_gitignored_failed_batch_does_not_disable_other_repositories(tmp_
     real_run = subprocess.run
 
     def fail_first(args, **kwargs):
-        if "check-ignore" in args and os.path.normcase(args[2]) == os.path.normcase(str(first)):
+        if "check-ignore" in args and os.path.normcase(args[2]) == os.path.normcase(
+            str(first)
+        ):
             raise OSError("cannot evaluate first repository")
         return real_run(args, **kwargs)
 
@@ -531,9 +549,7 @@ def test_collect_recursive_globs_exclude_directories_but_keep_other_inputs(tmp_p
     cases = [("report*.docx", True), ("**/report*.docx", False)]
     expected = {str(root_file), str(nested_file)}
     for pattern, recursive in cases:
-        got = collection.collect_paths(
-            [str(tmp_path / pattern)], recursive=recursive
-        )
+        got = collection.collect_paths([str(tmp_path / pattern)], recursive=recursive)
         assert set(got) == expected
         assert len(got) == len(expected)
 
@@ -590,7 +606,10 @@ def test_collect_recursive_preserves_explicit_paths(tmp_path):
     _make_tree(tmp_path)
     paths = [str(tmp_path / "a.txt"), str(tmp_path / "sub")]
     assert collection.collect_paths(paths, recursive=True) == paths
-    assert collection.collect_paths([str(tmp_path / "missing*.docx")], recursive=True) == []
+    assert (
+        collection.collect_paths([str(tmp_path / "missing*.docx")], recursive=True)
+        == []
+    )
 
 
 def test_collect_clipboard(monkeypatch, tmp_path):

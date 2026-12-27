@@ -126,7 +126,9 @@ def main() -> int:
     assert len(buttons) == 3
     for button in buttons:
         bottom = button.winfo_rooty() - sw.winfo_rooty() + button.winfo_height()
-        assert button.winfo_ismapped() and bottom <= sw.winfo_height(), button.cget("text")
+        assert button.winfo_ismapped() and bottom <= sw.winfo_height(), button.cget(
+            "text"
+        )
 
     root.after(600, root.destroy)
     root.mainloop()

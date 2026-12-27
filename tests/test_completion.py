@@ -63,7 +63,10 @@ def test_every_shell_completes_restore_yes(shell):
 def test_every_shell_completes_history_clear_in_the_right_context(shell):
     script = completion.completion_for(shell)
     if shell == "bash":
-        assert 'comps="clear --all --debug"' in script and 'comps="--yes --debug"' in script
+        assert (
+            'comps="clear --all --debug"' in script
+            and 'comps="--yes --debug"' in script
+        )
         assert 'elif [ "${COMP_WORDS[act_idx]}" = "clear" ]; then' in script
     elif shell == "zsh":
         assert "'clear:清空历史'" in script
@@ -75,9 +78,15 @@ def test_every_shell_completes_history_clear_in_the_right_context(shell):
         assert "$candidates = 'clear','--all','--debug'" in script
         assert "$candidates = '--yes','--debug'" in script
     elif shell == "fish":
-        assert "__fish_seen_subcommand_from history; and not __fish_seen_subcommand_from clear; and __fish_is_nth_token 2" in script
+        assert (
+            "__fish_seen_subcommand_from history; and not __fish_seen_subcommand_from clear; and __fish_is_nth_token 2"
+            in script
+        )
         assert "-a 'clear'" in script
-        assert "__fish_seen_subcommand_from history; and __fish_seen_subcommand_from clear" in script
+        assert (
+            "__fish_seen_subcommand_from history; and __fish_seen_subcommand_from clear"
+            in script
+        )
         assert "-l yes" in script
     else:
         assert "'history'" in script and "$tokens[$actIdx] -eq 'clear'" in script
@@ -264,7 +273,9 @@ def _bash_command():
     return [executable]
 
 
-@pytest.mark.skipif(shutil.which("pwsh") is None, reason="PowerShell runtime is unavailable")
+@pytest.mark.skipif(
+    shutil.which("pwsh") is None, reason="PowerShell runtime is unavailable"
+)
 @pytest.mark.parametrize("shell", ["pwsh", "psc"])
 def test_pwsh_config_completion_candidates_follow_token_position(shell):
     cases = [
@@ -282,12 +293,15 @@ def test_pwsh_config_completion_candidates_follow_token_position(shell):
     powershell_cases = ",".join(
         f"@{{line='{line}'; word='{word}'}}" for line, word in cases
     )
-    command = """
+    command = (
+        """
 function Register-ArgumentCompleter {
     param([switch]$Native, [string[]]$CommandName, [scriptblock]$ScriptBlock)
     $script:completer = $ScriptBlock
 }
-""" + completion.completion_for(shell) + f"""
+"""
+        + completion.completion_for(shell)
+        + f"""
 $results = foreach ($case in @({powershell_cases})) {{
     $line = $case.line
     $ast = [System.Management.Automation.Language.Parser]::ParseInput($line, [ref]$null, [ref]$null)
@@ -297,6 +311,7 @@ $results = foreach ($case in @({powershell_cases})) {{
 }}
 $results | ConvertTo-Json -Compress
 """
+    )
     result = subprocess.run(
         [shutil.which("pwsh"), "-NoProfile", "-Command", command],
         check=True,
@@ -321,10 +336,15 @@ $results | ConvertTo-Json -Compress
 
 def test_zsh_and_fish_config_templates_guard_each_argument_position():
     zsh = completion.completion_for("zsh")
-    config_case = zsh.split("        config)\n", 1)[1].split("        completion)", 1)[0]
+    config_case = zsh.split("        config)\n", 1)[1].split("        completion)", 1)[
+        0
+    ]
     assert "(( CURRENT == 3 ))" in config_case
-    assert "(( CURRENT == 4 )) && [[ \"$words[3]\" == set ]]" in config_case
-    assert "(( CURRENT == 5 )) && [[ \"$words[3]\" == set && \"$words[4]\" == language ]]" in config_case
+    assert '(( CURRENT == 4 )) && [[ "$words[3]" == set ]]' in config_case
+    assert (
+        '(( CURRENT == 5 )) && [[ "$words[3]" == set && "$words[4]" == language ]]'
+        in config_case
+    )
     assert "_describe -t actions" in config_case
 
     fish = completion.completion_for("fish")
@@ -339,7 +359,9 @@ def test_zsh_language_candidates_match_the_language_value_token_only():
     import re
 
     zsh = completion.completion_for("zsh")
-    config_case = zsh.split("        config)\n", 1)[1].split("        completion)", 1)[0]
+    config_case = zsh.split("        config)\n", 1)[1].split("        completion)", 1)[
+        0
+    ]
     match = re.search(
         r"if \(\( CURRENT == (?P<current>\d+) \)\) && \[\[ (?P<checks>.*?) \]\]; then\s+"
         r"_values 'language' (?P<candidates>[^\n]+)",
@@ -350,14 +372,19 @@ def test_zsh_language_candidates_match_the_language_value_token_only():
     current_position = int(match.group("current"))
     token_checks = [
         (int(index), value)
-        for index, value in re.findall(r'"\$words\[(\d+)\]" == ([a-z-]+)', match.group("checks"))
+        for index, value in re.findall(
+            r'"\$words\[(\d+)\]" == ([a-z-]+)', match.group("checks")
+        )
     ]
     candidates = match.group("candidates").split()
 
     def language_candidates(words, current):
         if current != current_position:
             return []
-        if not all(index < len(words) and words[index - 1] == value for index, value in token_checks):
+        if not all(
+            index < len(words) and words[index - 1] == value
+            for index, value in token_checks
+        ):
             return []
         return candidates
 
@@ -365,14 +392,18 @@ def test_zsh_language_candidates_match_the_language_value_token_only():
         "zh-CN",
         "en-US",
     ]
-    assert language_candidates(["onomedit", "config", "set", "path_type", "en"], 5) == []
+    assert (
+        language_candidates(["onomedit", "config", "set", "path_type", "en"], 5) == []
+    )
     assert language_candidates(["onomedit", "config", "language", "set", "en"], 5) == []
     assert language_candidates(["onomedit", "config", "set", "language"], 4) == []
 
 
 def test_zsh_history_clear_candidate_uses_current_word_position():
     script = completion.completion_for("zsh")
-    history_case = script.split("        history)\n", 1)[1].split("        config)", 1)[0]
+    history_case = script.split("        history)\n", 1)[1].split("        config)", 1)[
+        0
+    ]
     assert "if (( CURRENT == 3 )); then" in history_case
     assert "'clear:清空历史'" in history_case
     assert "_describe -t actions" in history_case
@@ -395,7 +426,9 @@ def test_psc_does_not_mutate_global_console_encoding():
 def test_fish_rename_allows_file_completion_and_zsh_exclude_is_repeatable():
     fish = completion.completion_for("fish")
     rename_lines = [
-        line for line in fish.splitlines() if "__fish_seen_subcommand_from rename" in line
+        line
+        for line in fish.splitlines()
+        if "__fish_seen_subcommand_from rename" in line
     ]
     assert rename_lines
     assert all(" -f " not in line for line in rename_lines)
@@ -439,7 +472,9 @@ def test_bash_completion_edge_cases():
         assert " ".join(result.stdout.split()) == expected
 
 
-@pytest.mark.skipif(shutil.which("pwsh") is None, reason="PowerShell runtime is unavailable")
+@pytest.mark.skipif(
+    shutil.which("pwsh") is None, reason="PowerShell runtime is unavailable"
+)
 @pytest.mark.parametrize("shell", ["pwsh", "psc"])
 def test_pwsh_and_psc_completion_edge_cases(shell):
     cases = [
@@ -457,12 +492,15 @@ def test_pwsh_and_psc_completion_edge_cases(shell):
     powershell_cases = ",".join(
         f"@{{line='{line}'; word='{word}'}}" for line, word in cases
     )
-    command = """
+    command = (
+        """
 function Register-ArgumentCompleter {
     param([switch]$Native, [string[]]$CommandName, [scriptblock]$ScriptBlock)
     $script:completer = $ScriptBlock
 }
-""" + completion.completion_for(shell) + f"""
+"""
+        + completion.completion_for(shell)
+        + f"""
 $results = foreach ($case in @({powershell_cases})) {{
     $line = $case.line
     $ast = [System.Management.Automation.Language.Parser]::ParseInput($line, [ref]$null, [ref]$null)
@@ -472,6 +510,7 @@ $results = foreach ($case in @({powershell_cases})) {{
 }}
 $results | ConvertTo-Json -Compress
 """
+    )
     result = subprocess.run(
         [shutil.which("pwsh"), "-NoProfile", "-Command", command],
         check=True,
@@ -517,7 +556,9 @@ def test_every_shell_completes_debug_in_both_languages(shell):
         assert "Enable debug logging" in en_script
         assert "启用调试日志" not in en_script
     if shell == "zsh":
-        assert 'while (( CURRENT > 2 )) && [[ "$words[2]" == --debug ]]; do' in zh_script
+        assert (
+            'while (( CURRENT > 2 )) && [[ "$words[2]" == --debug ]]; do' in zh_script
+        )
     if shell == "fish":
         assert "not __fish_seen_subcommand_from set-editor" in zh_script
 
@@ -534,7 +575,10 @@ def test_bash_leading_debug_and_subcommand_completion():
         (("onomedit", "config", "--debug", "set", "path"), ["path_type"]),
         (("onomedit", "--debug", "history", "clear", "--"), ["--debug", "--yes"]),
         (("onomedit", "--debug", "restore", "--d"), ["--debug"]),
-        (("onomedit", "--debug", "completion", ""), ["bash", "fish", "psc", "pwsh", "zsh"]),
+        (
+            ("onomedit", "--debug", "completion", ""),
+            ["bash", "fish", "psc", "pwsh", "zsh"],
+        ),
         (("onomedit", "completion", "bash", "--"), ["--debug"]),
         (("onomedit", "config", "set-editor", "--"), []),
         (("onomedit", "gui", "--"), ["--debug"]),
@@ -558,7 +602,9 @@ def test_bash_leading_debug_and_subcommand_completion():
         assert sorted(result.stdout.split()) == expected
 
 
-@pytest.mark.skipif(shutil.which("pwsh") is None, reason="PowerShell runtime is unavailable")
+@pytest.mark.skipif(
+    shutil.which("pwsh") is None, reason="PowerShell runtime is unavailable"
+)
 @pytest.mark.parametrize("shell", ["pwsh", "psc"])
 def test_pwsh_and_psc_leading_debug_and_subcommand_completion(shell):
     cases = [
@@ -580,12 +626,15 @@ def test_pwsh_and_psc_leading_debug_and_subcommand_completion(shell):
     powershell_cases = ",".join(
         f"@{{line='{line}'; word='{word}'}}" for line, word in cases
     )
-    command = """
+    command = (
+        """
 function Register-ArgumentCompleter {
     param([switch]$Native, [string[]]$CommandName, [scriptblock]$ScriptBlock)
     $script:completer = $ScriptBlock
 }
-""" + completion.completion_for(shell) + f"""
+"""
+        + completion.completion_for(shell)
+        + f"""
 $results = foreach ($case in @({powershell_cases})) {{
     $line = $case.line
     $ast = [System.Management.Automation.Language.Parser]::ParseInput($line, [ref]$null, [ref]$null)
@@ -595,6 +644,7 @@ $results = foreach ($case in @({powershell_cases})) {{
 }}
 $results | ConvertTo-Json -Compress
 """
+    )
     result = subprocess.run(
         [shutil.which("pwsh"), "-NoProfile", "-Command", command],
         check=True,

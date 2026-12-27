@@ -49,7 +49,9 @@ def get_text() -> str | None:
                 )
             return text
     if debug_log.is_enabled():
-        debug_log.event("clipboard", "get_text platform=linux tool=none available=False len=0")
+        debug_log.event(
+            "clipboard", "get_text platform=linux tool=none available=False len=0"
+        )
     return None
 
 
@@ -161,9 +163,7 @@ def _win_setup() -> tuple:
     return user32, kernel32, shell32, void_p
 
 
-def _win_open_clipboard(
-    user32, *, attempts: int = 5, delay: float = 0.01
-) -> bool:
+def _win_open_clipboard(user32, *, attempts: int = 5, delay: float = 0.01) -> bool:
     """短暂重试 OpenClipboard，避免被其他进程瞬时占用导致读取失败。"""
     for attempt in range(attempts):
         if user32.OpenClipboard(None):
@@ -176,9 +176,7 @@ def _win_open_clipboard(
         if attempt + 1 < attempts:
             time.sleep(delay)
     if debug_log.is_enabled():
-        debug_log.warn(
-            "clipboard", f"OpenClipboard failed attempts={attempts}"
-        )
+        debug_log.warn("clipboard", f"OpenClipboard failed attempts={attempts}")
     return False
 
 

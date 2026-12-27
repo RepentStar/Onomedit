@@ -80,7 +80,9 @@ class RenameLogger:
                         debug_log.warn(
                             "logger", f"clear_history failed path={path} error={exc}"
                         )
-                    raise OSError(exc.errno, f"{path}: {exc.strerror}", str(path)) from exc
+                    raise OSError(
+                        exc.errno, f"{path}: {exc.strerror}", str(path)
+                    ) from exc
             if debug_log.is_enabled():
                 debug_log.event(
                     "logger", f"clear_history done dir={self.log_dir} removed={removed}"

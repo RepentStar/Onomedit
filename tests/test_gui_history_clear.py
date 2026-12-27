@@ -21,14 +21,24 @@ def gui_window(monkeypatch):
     window = app.MainWindow.__new__(app.MainWindow)
     window.root = tk.Tcl()
     window.cfg = config.default_config()
-    window._status = type("Status", (), {"configure": lambda self, **kw: setattr(self, "text", kw["text"])})()
+    window._status = type(
+        "Status",
+        (),
+        {"configure": lambda self, **kw: setattr(self, "text", kw["text"])},
+    )()
     return app, window
 
 
 @pytest.mark.parametrize(
     "language, prompt, cancelled",
-    [("zh-CN", "确认清空历史记录及撤销数据？此操作无法撤销。", "已取消清空历史"),
-     ("en-US", "Clear rename history and undo data? This cannot be undone.", "History clear cancelled")],
+    [
+        ("zh-CN", "确认清空历史记录及撤销数据？此操作无法撤销。", "已取消清空历史"),
+        (
+            "en-US",
+            "Clear rename history and undo data? This cannot be undone.",
+            "History clear cancelled",
+        ),
+    ],
 )
 def test_clear_history_cancel_keeps_log_files(
     tmp_path, monkeypatch, gui_window, language, prompt, cancelled
@@ -37,26 +47,40 @@ def test_clear_history_cancel_keeps_log_files(
     monkeypatch.setattr(app.config_mod, "log_dir", lambda: tmp_path)
     logger = RenameLogger(tmp_path)
     logger.log_dir.mkdir(parents=True, exist_ok=True)
-    for path in (logger.last_path, logger.history_path, logger.error_path, logger.identity_path, logger.undo_path):
+    for path in (
+        logger.last_path,
+        logger.history_path,
+        logger.error_path,
+        logger.identity_path,
+        logger.undo_path,
+    ):
         path.write_text("preserve me", encoding="utf-8")
     before = {path: path.read_bytes() for path in tmp_path.iterdir()}
     dialogs = []
     set_language(language)
-    monkeypatch.setattr(app.messagebox, "askyesno", lambda title, message, **kw: dialogs.append((title, message)) or False)
+    monkeypatch.setattr(
+        app.messagebox,
+        "askyesno",
+        lambda title, message, **kw: dialogs.append((title, message)) or False,
+    )
     window._clear_history()
     assert dialogs == [(tr("清除历史"), prompt)]
     assert window._status.text == cancelled
     assert {path: path.read_bytes() for path in tmp_path.iterdir()} == before
 
 
-@pytest.mark.parametrize("language, success", [("zh-CN", "历史记录已清空"), ("en-US", "History cleared")])
+@pytest.mark.parametrize(
+    "language, success", [("zh-CN", "历史记录已清空"), ("en-US", "History cleared")]
+)
 def test_clear_history_confirmation_calls_logger_and_reports_success(
     tmp_path, monkeypatch, gui_window, language, success
 ):
     app, window = gui_window
     monkeypatch.setattr(app.config_mod, "log_dir", lambda: tmp_path)
     calls = []
-    monkeypatch.setattr(RenameLogger, "clear_history", lambda self: calls.append(self.log_dir))
+    monkeypatch.setattr(
+        RenameLogger, "clear_history", lambda self: calls.append(self.log_dir)
+    )
     monkeypatch.setattr(app.messagebox, "askyesno", lambda *args, **kw: True)
     set_language(language)
     window._clear_history()
@@ -70,18 +94,26 @@ def test_clear_history_oserror_reports_path_in_status_and_dialog(
 ):
     app, window = gui_window
     error = OSError(f"cannot clear {tmp_path / 'history.log'}")
-    monkeypatch.setattr(RenameLogger, "clear_history", lambda self: (_ for _ in ()).throw(error))
+    monkeypatch.setattr(
+        RenameLogger, "clear_history", lambda self: (_ for _ in ()).throw(error)
+    )
     monkeypatch.setattr(app.config_mod, "log_dir", lambda: tmp_path)
     monkeypatch.setattr(app.messagebox, "askyesno", lambda *args, **kw: True)
     dialogs = []
-    monkeypatch.setattr(app.messagebox, "showerror", lambda title, message, **kw: dialogs.append((title, message)))
+    monkeypatch.setattr(
+        app.messagebox,
+        "showerror",
+        lambda title, message, **kw: dialogs.append((title, message)),
+    )
     set_language(language)
     window._clear_history()
     assert str(error) in window._status.text
     assert dialogs == [(tr("清除历史失败"), str(error))]
 
 
-@pytest.mark.parametrize("language, label", [("zh-CN", "清除历史"), ("en-US", "Clear history")])
+@pytest.mark.parametrize(
+    "language, label", [("zh-CN", "清除历史"), ("en-US", "Clear history")]
+)
 def test_main_window_clear_history_button_invokes_action(monkeypatch, language, label):
     from onomedit.gui import app
 
@@ -127,7 +159,16 @@ def test_main_window_clear_history_button_invokes_action(monkeypatch, language, 
     monkeypatch.setattr(app.tk, "Listbox", Widget)
     monkeypatch.setattr(app.tk, "StringVar", lambda **_kwargs: Widget())
     monkeypatch.setattr(app.tk, "BooleanVar", lambda **_kwargs: Widget())
-    for name in ("Frame", "LabelFrame", "Scrollbar", "Button", "Label", "Combobox", "Checkbutton", "Spinbox"):
+    for name in (
+        "Frame",
+        "LabelFrame",
+        "Scrollbar",
+        "Button",
+        "Label",
+        "Combobox",
+        "Checkbutton",
+        "Spinbox",
+    ):
         monkeypatch.setattr(app.ttk, name, Widget)
 
     cfg = config.default_config()

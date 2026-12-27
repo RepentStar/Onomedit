@@ -167,9 +167,7 @@ class ListWindow(tk.Toplevel):
             command=self._execute,
             state="disabled" if self.dry_run else "normal",
         )
-        self.execute_button.pack(
-            side="right", padx=4
-        )
+        self.execute_button.pack(side="right", padx=4)
         ttk.Button(btns, text=tr("取消"), command=self._on_close).pack(
             side="right", padx=4
         )

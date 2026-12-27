@@ -160,34 +160,93 @@ def completion_for(shell: str) -> str:
     if get_language() != EN_US:
         return script
     script_text = (
-        "生成 shell 补全脚本", "查看/设置配置", "启动图形界面", "显示帮助信息",
-        "查看重命名日志", "编辑器模式批量重命名", "恢复重命名", "跳过恢复确认",
-        "版本信息", "相对当前位置的完整路径", "完整文件名", "不含扩展名", "仅扩展名",
-        "预览不执行", "跳过编辑器直接重命名", "使用绝对路径编辑（仅适用于 full）",
-        "多标签编辑器适配", "反转排序顺序", "递归匹配通配符", "编辑器等待超时（秒）",
-        "目录搜索深度（层级）", "重命名顺序", "排除的类型", "路径类型",
-        "作用于全部历史", "用编辑器筛选日志行", "启用调试日志", "设置配置项", "设置编辑器",
-        "重置默认配置", "生成 {shell} 补全", "生成:", "安装到", "安装:", "用法:",
+        "生成 shell 补全脚本",
+        "查看/设置配置",
+        "启动图形界面",
+        "显示帮助信息",
+        "查看重命名日志",
+        "编辑器模式批量重命名",
+        "恢复重命名",
+        "跳过恢复确认",
+        "版本信息",
+        "相对当前位置的完整路径",
+        "完整文件名",
+        "不含扩展名",
+        "仅扩展名",
+        "预览不执行",
+        "跳过编辑器直接重命名",
+        "使用绝对路径编辑（仅适用于 full）",
+        "多标签编辑器适配",
+        "反转排序顺序",
+        "递归匹配通配符",
+        "编辑器等待超时（秒）",
+        "目录搜索深度（层级）",
+        "重命名顺序",
+        "排除的类型",
+        "路径类型",
+        "作用于全部历史",
+        "用编辑器筛选日志行",
+        "启用调试日志",
+        "设置配置项",
+        "设置编辑器",
+        "重置默认配置",
+        "生成 {shell} 补全",
+        "生成:",
+        "安装到",
+        "安装:",
+        "用法:",
         "配合 PSCompletions 模块（候选带 tip 提示）。把本脚本存为独立文件后在",
         "$PROFILE 中 . 加载，或按 PSCompletions 的做法放置为补全文件。",
         "已敲入的参数（不含最后一个补全中的词）",
         "已知子命令；只有完整命中才视为子命令。否则视为第一级补全——CommandElements",
         "会把正在补全的半截词也算作元素，直接取 $tokens[1] 会让一级子命令补全失效。",
-        "值型选项的取值补全", "当前补全目标前一个参数（用于值型选项）", "值型选项的取值",
-        "子命令", "子命令候选（带 tip）", "值型选项 -> 取值候选（带 tip）",
+        "值型选项的取值补全",
+        "当前补全目标前一个参数（用于值型选项）",
+        "值型选项的取值",
+        "子命令",
+        "子命令候选（带 tip）",
+        "值型选项 -> 取值候选（带 tip）",
         "rename 子命令的选项候选（带 tip）；布尔选项与值型选项",
         "值型选项判断：末位已是完成选项看末位；末位是正补的取值则看前一个。",
-        "临时重命名顺序：", "default 原顺序、name 名称、path 路径、mtime 修改时间、ctime 创建时间、size 大小",
+        "临时重命名顺序：",
+        "default 原顺序、name 名称、path 路径、mtime 修改时间、ctime 创建时间、size 大小",
         "安装到 ~/.bashrc:  source /path/to/onomedit.bash",
-        "放到 fpath, 如 ~/.zfunc/_onomedit, 并确保 ~/.zfunc 在 fpath 中", "然后 compinit.",
+        "放到 fpath, 如 ~/.zfunc/_onomedit, 并确保 ~/.zfunc 在 fpath 中",
+        "然后 compinit.",
         "把下面内容写入 $PROFILE (或单独文件后在 profile 中 . 或 Import)",
-        "安装到 ~/.config/fish/completions/onomedit.fish", "恢复全部历史",
-        "编辑器筛选日志行", "查看全部历史", "操作",
-        "简体中文", "默认", "名称", "路径", "修改时间", "创建时间", "大小", "链接",
-        "文件", "目录", "秒", "层级", "类型", "键", "预览不执行", "跳过编辑器",
-        "多标签编辑器", "反转顺序", "编辑器等待超时", "目录搜索深度", "排除类型",
-        "全部历史", "恢复全部剩余撤销记录", "部分恢复", "全部剩余历史", "候选带 tip 提示",
-        "配置项", "已敲入的完成参数；不含正在补全的半截词，由 prevIdx 处理。",
+        "安装到 ~/.config/fish/completions/onomedit.fish",
+        "恢复全部历史",
+        "编辑器筛选日志行",
+        "查看全部历史",
+        "操作",
+        "简体中文",
+        "默认",
+        "名称",
+        "路径",
+        "修改时间",
+        "创建时间",
+        "大小",
+        "链接",
+        "文件",
+        "目录",
+        "秒",
+        "层级",
+        "类型",
+        "键",
+        "预览不执行",
+        "跳过编辑器",
+        "多标签编辑器",
+        "反转顺序",
+        "编辑器等待超时",
+        "目录搜索深度",
+        "排除类型",
+        "全部历史",
+        "恢复全部剩余撤销记录",
+        "部分恢复",
+        "全部剩余历史",
+        "候选带 tip 提示",
+        "配置项",
+        "已敲入的完成参数；不含正在补全的半截词，由 prevIdx 处理。",
         "仅当 $tokens[1] 完整命中已知子命令才视为子命令；否则视为第一级补全——",
         "CommandElements 会把正在补全的半截词也算作元素，直接取 $tokens[1] 会让",
         "一级子命令补全失效。",
@@ -277,7 +336,7 @@ def _gen_bash() -> str:
             ;;
 """
     restore_case = _bash_case("restore", _BOOL_FLAGS["restore"], [])
-    history_case = '''        history)
+    history_case = """        history)
             local act_idx=$((cmd_idx + 1))
             while [ "$act_idx" -lt "$COMP_CWORD" ] && [ "${COMP_WORDS[act_idx]}" = "--debug" ]; do
                 act_idx=$((act_idx + 1))
@@ -292,7 +351,7 @@ def _gen_bash() -> str:
                 comps=""
             fi
             ;;
-'''
+"""
     config_case = f"""\
         config)
             local act_idx=$((cmd_idx + 1))
@@ -617,7 +676,7 @@ def _pwsh_main_body(words: str) -> str:
     switch ($cmd) {{
         '' {{ $candidates = @($cmds) + '--debug' }}
         'rename' {{
-            $candidates = {','.join(repr(flag) for flag in _BOOL_FLAGS['rename'])},
+            $candidates = {",".join(repr(flag) for flag in _BOOL_FLAGS["rename"])},
                 '--timeout','--depth','--sort-by','--exclude','--path-type'
         }}
         'restore' {{ $candidates = '--all','--partial','--yes','--debug' }}
@@ -711,9 +770,15 @@ def _gen_fish() -> str:
         f"complete -c onomedit -n '__fish_seen_subcommand_from rename' -s r -d '{tr(_FLAG_TIPS['-r'])}'"
     )
     lines.extend(_fish_sub("restore", ["--all", "--partial", "--yes", "--debug"], {}))
-    lines.append(f"complete -c onomedit -f -n '__fish_seen_subcommand_from history; and not __fish_seen_subcommand_from clear; and __fish_is_nth_token 2' -a 'clear' -d '{tr('清空历史')}'")
-    lines.append(f"complete -c onomedit -f -n '__fish_seen_subcommand_from history; and not __fish_seen_subcommand_from clear' -l all -d '{tr('查看全部历史')}'")
-    lines.append(f"complete -c onomedit -f -n '__fish_seen_subcommand_from history; and __fish_seen_subcommand_from clear' -l yes -d '{tr('跳过清空确认')}'")
+    lines.append(
+        f"complete -c onomedit -f -n '__fish_seen_subcommand_from history; and not __fish_seen_subcommand_from clear; and __fish_is_nth_token 2' -a 'clear' -d '{tr('清空历史')}'"
+    )
+    lines.append(
+        f"complete -c onomedit -f -n '__fish_seen_subcommand_from history; and not __fish_seen_subcommand_from clear' -l all -d '{tr('查看全部历史')}'"
+    )
+    lines.append(
+        f"complete -c onomedit -f -n '__fish_seen_subcommand_from history; and __fish_seen_subcommand_from clear' -l yes -d '{tr('跳过清空确认')}'"
+    )
     lines.append(
         f"complete -c onomedit -f -n '__fish_seen_subcommand_from history completion help gui version' -l debug -d '{debug_tip}'"
     )
@@ -799,7 +864,8 @@ def _gen_psc() -> str:
     )
     value = "\n".join(_ps_value_block(f) for f in _VALUE_TIPS)
     shells = "\n".join(
-        _ps_item(s, tr("生成 {shell} 补全", shell=s), indent=12) for s in supported_shells()
+        _ps_item(s, tr("生成 {shell} 补全", shell=s), indent=12)
+        for s in supported_shells()
     )
     return f"""# PSCompletions completion for onomedit
 # 生成: onomedit completion psc

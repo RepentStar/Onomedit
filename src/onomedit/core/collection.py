@@ -265,9 +265,7 @@ def _discover_git_root(
     )
     if hit_link:
         real_dir = os.path.normpath(os.path.realpath(normalized))
-        root, _ = _discover_git_root_ancestors(
-            real_dir, discovered, stop_at_link=False
-        )
+        root, _ = _discover_git_root_ancestors(real_dir, discovered, stop_at_link=False)
         discovered[directory_key] = root
     return root
 
@@ -349,8 +347,7 @@ def filter_gitignored(items: list[PathItem]) -> list[PathItem]:
             result = subprocess.run(
                 command,
                 input=payload,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                capture_output=True,
                 check=False,
                 **git_kwargs,
             )

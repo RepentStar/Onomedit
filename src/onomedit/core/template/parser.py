@@ -32,8 +32,8 @@ class VariableNode:
 @dataclass(frozen=True)
 class CallNode:
     name: str
-    positional: tuple[ValueNode | VariableNode | "CallNode", ...]
-    named: tuple[tuple[str, ValueNode | VariableNode | "CallNode"], ...]
+    positional: tuple[ValueNode | VariableNode | CallNode, ...]
+    named: tuple[tuple[str, ValueNode | VariableNode | CallNode], ...]
     span: SourceSpan
 
 
@@ -69,12 +69,19 @@ class _Parser:
     def identifier(self) -> tuple[str, int, int]:
         self.skip()
         start = self.pos
-        if start >= self.end or not (self.text[start].isascii() and (self.text[start].isalpha() or self.text[start] == "_")):
+        if start >= self.end or not (
+            self.text[start].isascii()
+            and (self.text[start].isalpha() or self.text[start] == "_")
+        ):
             self.error("expected identifier")
         self.pos += 1
-        while self.pos < self.end and self.text[self.pos].isascii() and (self.text[self.pos].isalnum() or self.text[self.pos] == "_"):
+        while (
+            self.pos < self.end
+            and self.text[self.pos].isascii()
+            and (self.text[self.pos].isalnum() or self.text[self.pos] == "_")
+        ):
             self.pos += 1
-        return self.text[start:self.pos], start, self.pos
+        return self.text[start : self.pos], start, self.pos
 
     def value(self, depth: int = 0) -> Expression:
         self.skip()
@@ -111,7 +118,9 @@ class _Parser:
                     self.error("expected integer")
             while self.pos < self.end and self.text[self.pos].isdigit():
                 self.pos += 1
-            return ValueNode(int(self.text[start:self.pos]), SourceSpan(start, self.pos))
+            return ValueNode(
+                int(self.text[start : self.pos]), SourceSpan(start, self.pos)
+            )
         name, name_start, name_end = self.identifier()
         self.skip()
         if self.pos < self.end and self.text[self.pos] == "(":
@@ -139,7 +148,9 @@ class _Parser:
                         named.append((arg_name, arg))
                     else:
                         if named_started:
-                            self.error("positional arguments must precede named arguments")
+                            self.error(
+                                "positional arguments must precede named arguments"
+                            )
                         self.pos = checkpoint
                         positional.append(self.value(depth + 1))
                     self.skip()
@@ -151,7 +162,9 @@ class _Parser:
             if self.pos >= self.end or self.text[self.pos] != ")":
                 self.error("unterminated function call", start, self.pos)
             self.pos += 1
-            return CallNode(name, tuple(positional), tuple(named), SourceSpan(start, self.pos))
+            return CallNode(
+                name, tuple(positional), tuple(named), SourceSpan(start, self.pos)
+            )
         if name == "true":
             return ValueNode(True, SourceSpan(start, name_end))
         if name == "false":
@@ -174,7 +187,12 @@ def parse_line(line: str, row: int) -> TemplateLine:
                 literal.clear()
             close = _find_expression_end(line, i + 2, row, i)
             if close - i - 2 > MAX_EXPRESSION_LENGTH:
-                raise TemplateError("expression is too long", row=row, column_start=i + 1, column_end=close + 1)
+                raise TemplateError(
+                    "expression is too long",
+                    row=row,
+                    column_start=i + 1,
+                    column_end=close + 1,
+                )
             parser = _Parser(line, row, 0, close)
             parser.pos = i + 2
             expression = parser.value()
@@ -212,8 +230,18 @@ def _find_expression_end(line: str, start: int, row: int, expression_start: int)
             depth += 1
         elif ch == ")":
             if depth == 0:
-                raise TemplateError("unexpected closing parenthesis", row=row, column_start=i + 1, column_end=i + 1)
+                raise TemplateError(
+                    "unexpected closing parenthesis",
+                    row=row,
+                    column_start=i + 1,
+                    column_end=i + 1,
+                )
             depth -= 1
         elif ch == "}" and depth == 0:
             return i
-    raise TemplateError("unterminated expression", row=row, column_start=expression_start + 1, column_end=len(line) + 1)
+    raise TemplateError(
+        "unterminated expression",
+        row=row,
+        column_start=expression_start + 1,
+        column_end=len(line) + 1,
+    )

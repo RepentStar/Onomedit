@@ -168,30 +168,42 @@ class MainWindow:
             self.listbox.drop_target_register("DND_Files")
             self.listbox.dnd_bind("<<Drop>>", self._on_drop)
             if debug_log.is_enabled():
-                debug_log.event("gui.dnd", "tkinterdnd2 initialized and bound to listbox")
+                debug_log.event(
+                    "gui.dnd", "tkinterdnd2 initialized and bound to listbox"
+                )
         except Exception as e:  # noqa: BLE001 - 可选能力
             if debug_log.is_enabled():
-                debug_log.warn("gui.dnd", f"tkinterdnd2 unavailable, fallback to buttons: {e}")
+                debug_log.warn(
+                    "gui.dnd", f"tkinterdnd2 unavailable, fallback to buttons: {e}"
+                )
             self._status.configure(text=tr("就绪（拖拽不可用: {error}）", error=e))
 
     def _on_path_type_changed(self, _event=None) -> None:
         if debug_log.is_enabled():
-            debug_log.event("gui.app", f"action: path_type changed to {self.path_type_var.get()!r}")
+            debug_log.event(
+                "gui.app", f"action: path_type changed to {self.path_type_var.get()!r}"
+            )
 
     def _on_expand_changed(self) -> None:
         if debug_log.is_enabled():
-            debug_log.event("gui.app", f"action: expand_subdirs changed to {self.subdirs_var.get()}")
+            debug_log.event(
+                "gui.app", f"action: expand_subdirs changed to {self.subdirs_var.get()}"
+            )
         self._refresh()
 
     def _on_depth_changed(self) -> None:
         if debug_log.is_enabled():
-            debug_log.event("gui.app", f"action: depth changed to {self.depth_var.get()!r}")
+            debug_log.event(
+                "gui.app", f"action: depth changed to {self.depth_var.get()!r}"
+            )
         self._refresh()
 
     def _pick_files(self) -> None:
         chosen = filedialog.askopenfilenames(parent=self.root, title=tr("选择文件"))
         if debug_log.is_enabled():
-            debug_log.event("gui.app", f"action: pick_files count={len(chosen) if chosen else 0}")
+            debug_log.event(
+                "gui.app", f"action: pick_files count={len(chosen) if chosen else 0}"
+            )
         if chosen:
             self._add_paths(list(chosen))
 
@@ -208,7 +220,9 @@ class MainWindow:
         paths = clipboard.get_paths()
         if not paths:
             if debug_log.is_enabled():
-                debug_log.event("gui.app", "action: from_clipboard count=0 (empty or unreadable)")
+                debug_log.event(
+                    "gui.app", "action: from_clipboard count=0 (empty or unreadable)"
+                )
             self._pending_add_baseline = None
             self._status.configure(text=tr("剪贴板为空或不可读"))
             return
@@ -245,9 +259,7 @@ class MainWindow:
     def _format_added_status(added: int, total: int) -> str:
         return tr("已添加 {added} 项，共 {total} 项", added=added, total=total)
 
-    def _apply_added_status(
-        self, before_shown: tuple[str, ...] | list[str]
-    ) -> None:
+    def _apply_added_status(self, before_shown: tuple[str, ...] | list[str]) -> None:
         if hasattr(self, "_status"):
             shown = self._current_shown_paths()
             added = self._count_added_paths(before_shown, shown)
@@ -525,7 +537,9 @@ class MainWindow:
             return
         if no_editor and not cfg.apply_rules:
             if debug_log.is_enabled():
-                debug_log.warn("gui.app", "action: direct-apply blocked because apply_rules=False")
+                debug_log.warn(
+                    "gui.app", "action: direct-apply blocked because apply_rules=False"
+                )
             message = tr(
                 "当前已关闭“应用规则（模板与自动规则）”，无法直接应用规则；请在设置中开启后再试"
             )
@@ -537,7 +551,9 @@ class MainWindow:
         elif not dry_run:
             cfg.open_editor = True
 
-        action_name = "preview" if dry_run else ("direct-apply" if no_editor else "start")
+        action_name = (
+            "preview" if dry_run else ("direct-apply" if no_editor else "start")
+        )
         if debug_log.is_enabled():
             debug_log.event(
                 "gui.app",
@@ -552,7 +568,10 @@ class MainWindow:
         def worker() -> None:
             t0 = time.monotonic() if debug_log.is_enabled() else 0.0
             if debug_log.is_enabled():
-                debug_log.event("gui.worker", f"worker start: action={action_name} paths={len(paths)}")
+                debug_log.event(
+                    "gui.worker",
+                    f"worker start: action={action_name} paths={len(paths)}",
+                )
             try:
                 pipeline = RenamePipeline(
                     cfg,
@@ -646,7 +665,9 @@ class MainWindow:
                 result = Renamer(log=log).run(pairs)
             except DuplicateTargetError as e:
                 if debug_log.is_enabled():
-                    debug_log.warn("gui.app", f"skip_confirmation duplicate targets: {e}")
+                    debug_log.warn(
+                        "gui.app", f"skip_confirmation duplicate targets: {e}"
+                    )
                 # 防御性兜底：worker 已预检，此处再触发则警告并中止且不退出
                 self._warn_duplicate_targets(e)
                 return
@@ -702,7 +723,9 @@ class MainWindow:
         """配置「完成后退出」开启时，短暂展示结果后关闭主窗口。"""
         if self.cfg.exit_after:
             if debug_log.is_enabled():
-                debug_log.event("gui.app", "exit_after enabled: scheduling root.destroy in 600ms")
+                debug_log.event(
+                    "gui.app", "exit_after enabled: scheduling root.destroy in 600ms"
+                )
             self.root.after(600, self.root.destroy)
 
     def _restore_last(self) -> None:
@@ -749,7 +772,9 @@ class MainWindow:
             return
         except (PipelineError, OSError, ValueError) as e:
             if debug_log.is_enabled():
-                debug_log.warn("gui.app", f"restore_last failed ({type(e).__name__}): {e}")
+                debug_log.warn(
+                    "gui.app", f"restore_last failed ({type(e).__name__}): {e}"
+                )
             summary = (
                 tr("错误: {error}", error=e) + "\n" + tr("恢复已中止，文件移动数: 0")
             )

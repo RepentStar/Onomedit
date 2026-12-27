@@ -141,7 +141,9 @@ def test_set_value_errors(isolated_config):
         ("editor_timeout", "-0.5"),
     ],
 )
-def test_set_value_rejects_invalid_semantics_without_mutating(isolated_config, key, raw):
+def test_set_value_rejects_invalid_semantics_without_mutating(
+    isolated_config, key, raw
+):
     cfg = config_mod.default_config()
     before = config_mod.to_dict(cfg)
 
@@ -401,7 +403,9 @@ def test_merge_exclude_tags_no_tags_returns_copy():
 def test_load_config_strips_utf8_bom_without_creating_backup(isolated_config):
     path = config_mod.config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text('{"editor": "my-editor", "path_type": "name"}', encoding="utf-8-sig")
+    path.write_text(
+        '{"editor": "my-editor", "path_type": "name"}', encoding="utf-8-sig"
+    )
 
     cfg = config_mod.load_config()
 
@@ -419,9 +423,7 @@ def test_load_config_does_not_rewrite_when_detect_default_editor_returns_empty(
     path.write_bytes(raw)
     monkeypatch.setattr(config_mod, "detect_default_editor", lambda: "")
     writes = []
-    monkeypatch.setattr(
-        config_mod, "save_config", lambda cfg: writes.append(cfg)
-    )
+    monkeypatch.setattr(config_mod, "save_config", lambda cfg: writes.append(cfg))
 
     cfg = config_mod.load_config()
 

@@ -16,7 +16,7 @@ from onomedit.core import config as config_mod
 from onomedit.core import debug_log
 from onomedit.core.absolute_rename import AbsoluteRenamer, build_absolute_moves
 from onomedit.core.logger import RenameLogger
-from onomedit.core.pipeline import RenamePipeline, Renamer, restore
+from onomedit.core.pipeline import RenamePipeline, restore
 from onomedit.core.rules import Rule
 
 LINE_RE = re.compile(
@@ -161,7 +161,9 @@ def test_embedded_newlines_escaped_to_single_line(tmp_path):
     assert LINE_RE.match(lines[1])
 
 
-def test_unwritable_and_symlink_target_degrade_gracefully(tmp_path, monkeypatch, capsys):
+def test_unwritable_and_symlink_target_degrade_gracefully(
+    tmp_path, monkeypatch, capsys
+):
     # 1. 目标是目录（不可作为普通文件打开）
     dir_target = tmp_path / "as_dir"
     dir_target.mkdir()
@@ -268,7 +270,9 @@ def test_core_pipeline_and_restore_emit_stage_traces(tmp_path, isolated_config):
             Rule(scope="stem", kind="replace", find="alpha", replace="gamma")
         ]
 
-        pipeline = RenamePipeline(cfg, temp_dir=tmp_path, clipboard_text="SECRET_CLIPBOARD_DO_NOT_LOG")
+        pipeline = RenamePipeline(
+            cfg, temp_dir=tmp_path, clipboard_text="SECRET_CLIPBOARD_DO_NOT_LOG"
+        )
         outcome = pipeline.run_editor_mode([str(a), str(b)])
         assert len(outcome.result.success) == 1
         assert len(outcome.result.skipped) == 1
@@ -327,7 +331,9 @@ def test_absolute_rename_emits_traces(tmp_path, isolated_config):
         items = [AbsoluteItem(SourceEntry.read(str(src)), is_dir=False)]
         logger = RenameLogger(config_mod.log_dir())
         logger.begin_session()
-        moves = build_absolute_moves(items, [(str(src), str(dst))], config_mod.log_dir())
+        moves = build_absolute_moves(
+            items, [(str(src), str(dst))], config_mod.log_dir()
+        )
         from onomedit.core.pipeline import RenameResult
 
         res = AbsoluteRenamer(logger, RenameResult()).run(moves)
@@ -533,7 +539,9 @@ def test_cli_bare_debug_cli_only_import_error_logs_and_returns_1(
     assert debug_log.is_enabled() is False
 
 
-@pytest.mark.parametrize("language, err_label", [("zh-CN", "错误:"), ("en-US", "error:")])
+@pytest.mark.parametrize(
+    "language, err_label", [("zh-CN", "错误:"), ("en-US", "error:")]
+)
 def test_cli_debug_parse_error_exits_2_and_closes_debug_session(
     isolated_config, capsys, language, err_label
 ):
@@ -620,8 +628,8 @@ def test_gui_standalone_debug_is_file_only_and_cleans_up(
 def test_gui_standalone_rejects_unknown_arg_with_localized_error(
     isolated_config, monkeypatch, capsys, language, expected_title, expected_msg
 ):
-    from onomedit import i18n
     import onomedit.gui.app as gui_app
+    from onomedit import i18n
 
     previous = i18n.get_language()
     dialogs: list[tuple[str, str]] = []
@@ -651,8 +659,8 @@ def test_gui_standalone_rejects_unknown_arg_with_localized_error(
 def test_gui_standalone_unknown_arg_falls_back_to_stderr_when_tk_fails(
     isolated_config, monkeypatch, capsys
 ):
-    from onomedit import i18n
     import onomedit.gui.app as gui_app
+    from onomedit import i18n
 
     previous = i18n.get_language()
     try:
@@ -795,8 +803,8 @@ def test_cli_leading_debug_help_topic_keeps_stdout_pure(isolated_config, capsys)
 def test_gui_standalone_unknown_arg_tk_fails_and_stderr_none_no_crash(
     isolated_config, monkeypatch
 ):
-    from onomedit import i18n
     import onomedit.gui.app as gui_app
+    from onomedit import i18n
 
     previous = i18n.get_language()
     try:
@@ -845,6 +853,7 @@ def test_gui_standalone_debug_preserves_system_exit_code(
 
 def test_poll_save_does_not_spam_tempfile_signature_logs(tmp_path, monkeypatch):
     import time
+
     from onomedit.core import editor, tempfile_mgr
 
     temp_file = tmp_path / "edit.txt"

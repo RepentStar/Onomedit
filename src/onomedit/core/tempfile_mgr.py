@@ -53,7 +53,7 @@ def read_lines(
     path_type: str | None = None,
 ) -> list[str]:
     """读回临时文件并校验行数；不一致抛 LineCountError。"""
-    with open(path, "r", encoding="utf-8-sig", newline="" if absolute else None) as f:
+    with open(path, encoding="utf-8-sig", newline="" if absolute else None) as f:
         data = f.read()
     if data == "" and expected_count == 1 and path_type == "ext":
         if debug_log.is_enabled():
@@ -92,7 +92,7 @@ def read_lines(
 
 def read_filtered_lines(path: str | os.PathLike, maximum_count: int) -> list[str]:
     """Read a filtered editor file, allowing any number of records up to its source count."""
-    with open(path, "r", encoding="utf-8-sig") as f:
+    with open(path, encoding="utf-8-sig") as f:
         lines = [line.removesuffix("\n") for line in f]
     if len(lines) > maximum_count:
         if debug_log.is_enabled():

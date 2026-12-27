@@ -8,7 +8,6 @@ from onomedit.core.template.context import BatchContext, ProjectContext
 from onomedit.core.template.evaluator import compile_batch
 from onomedit.core.template.types import TemplateError
 
-
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "template_language.json"
 FIXTURE = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
 
@@ -34,9 +33,7 @@ def test_template_language_fixture_cases(case):
     assert batch.evaluate() == case["expected"]
 
 
-@pytest.mark.parametrize(
-    "case", FIXTURE["compile_errors"], ids=lambda case: case["id"]
-)
+@pytest.mark.parametrize("case", FIXTURE["compile_errors"], ids=lambda case: case["id"])
 def test_template_language_fixture_compile_errors(case):
     with pytest.raises(TemplateError) as caught:
         compile_batch(case["lines"], fixture_context())

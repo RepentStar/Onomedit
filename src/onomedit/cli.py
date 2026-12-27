@@ -225,7 +225,9 @@ def _register_config_parsers(sub) -> None:
         "reset",
         help=tr("重置默认配置"),
         description=tr("把配置恢复为默认值。"),
-        epilog=choose("示例:\n  onomedit config reset", "Examples:\n  onomedit config reset"),
+        epilog=choose(
+            "示例:\n  onomedit config reset", "Examples:\n  onomedit config reset"
+        ),
         formatter_class=_LocalizedRawDescriptionHelpFormatter,
         add_help=False,
     )
@@ -506,7 +508,9 @@ def _cmd_config_set(args) -> int:
         return 1
     except ValueError as e:
         if debug_log.is_enabled():
-            debug_log.warn("cli", f"config set: invalid value for key={args.key!r}: {e}")
+            debug_log.warn(
+                "cli", f"config set: invalid value for key={args.key!r}: {e}"
+            )
         print(tr("错误: {error}", error=e), file=sys.stderr)
         return 1
     try:
@@ -514,7 +518,10 @@ def _cmd_config_set(args) -> int:
     except OSError as e:
         if debug_log.is_enabled():
             debug_log.warn("cli", f"config set: save failed: {e}")
-        print(tr("错误: {error}", error=tr("保存配置失败: {error}", error=e)), file=sys.stderr)
+        print(
+            tr("错误: {error}", error=tr("保存配置失败: {error}", error=e)),
+            file=sys.stderr,
+        )
         return 1
     if args.key == "language":
         set_language(cfg.language)
@@ -565,7 +572,10 @@ def _cmd_set_editor(args) -> int:
     except OSError as e:
         if debug_log.is_enabled():
             debug_log.warn("cli", f"config set-editor: save failed: {e}")
-        print(tr("错误: {error}", error=tr("保存配置失败: {error}", error=e)), file=sys.stderr)
+        print(
+            tr("错误: {error}", error=tr("保存配置失败: {error}", error=e)),
+            file=sys.stderr,
+        )
         return 1
     print(tr("编辑器已设置为: {editor}", editor=cfg.editor))
     return 0
@@ -580,7 +590,10 @@ def _cmd_config_reset(args) -> int:
     except OSError as e:
         if debug_log.is_enabled():
             debug_log.warn("cli", f"config reset: save failed: {e}")
-        print(tr("错误: {error}", error=tr("保存配置失败: {error}", error=e)), file=sys.stderr)
+        print(
+            tr("错误: {error}", error=tr("保存配置失败: {error}", error=e)),
+            file=sys.stderr,
+        )
         return 1
     print(tr("配置已重置为默认值"))
     return 0
@@ -693,7 +706,9 @@ def _cmd_rename(args) -> int:
         )
     if args.absolute and cfg.path_type != config_mod.PATH_TYPE_FULL:
         if debug_log.is_enabled():
-            debug_log.warn("cli", f"rename rejected: --absolute with path_type={cfg.path_type!r}")
+            debug_log.warn(
+                "cli", f"rename rejected: --absolute with path_type={cfg.path_type!r}"
+            )
         print(
             tr("错误: {error}", error=tr("--absolute 仅适用于 full 路径类型")),
             file=sys.stderr,
@@ -711,7 +726,9 @@ def _cmd_rename(args) -> int:
         on_status=lambda msg: print(msg, flush=True),
         recursive=args.recursive,
         absolute=args.absolute,
-        confirm_template=lambda plan, dry_run: _confirm_template_plan(plan, dry_run, from_pipe),
+        confirm_template=lambda plan, dry_run: _confirm_template_plan(
+            plan, dry_run, from_pipe
+        ),
     )
 
     # 未提供路径且 stdin 来自管道时，把管道输出当作路径列表（优先于剪贴板）
@@ -751,7 +768,9 @@ def _cmd_rename(args) -> int:
 
     if outcome.dry_run:
         if debug_log.is_enabled():
-            debug_log.event("cli", f"rename dry-run preview: pairs={len(outcome.pairs)}")
+            debug_log.event(
+                "cli", f"rename dry-run preview: pairs={len(outcome.pairs)}"
+            )
         if outcome.preview is not None:
             for row in outcome.preview:
                 extra = ""
@@ -785,7 +804,12 @@ def _confirm_template_plan(outcome, dry_run: bool, from_pipe: bool) -> bool:
                 "cli",
                 f"template confirm: dry_run=True items={len(plan.execution_pairs)} confirmed=False",
             )
-        print(tr("（dry-run 预览，共 {count} 项，未执行）", count=len(plan.execution_pairs)))
+        print(
+            tr(
+                "（dry-run 预览，共 {count} 项，未执行）",
+                count=len(plan.execution_pairs),
+            )
+        )
         return False
     if from_pipe or not sys.stdin.isatty():
         if debug_log.is_enabled():
@@ -974,7 +998,13 @@ def _cmd_history(args) -> int:
 
 def _cmd_history_clear(args) -> int:
     if not args.yes:
-        print(tr("将清除当前及轮转历史日志、错误日志、身份侧车和撤销/恢复数据。确认继续? [y/N] "), end="", flush=True)
+        print(
+            tr(
+                "将清除当前及轮转历史日志、错误日志、身份侧车和撤销/恢复数据。确认继续? [y/N] "
+            ),
+            end="",
+            flush=True,
+        )
         try:
             response = input()
         except EOFError:
@@ -1155,7 +1185,9 @@ def main(argv: list[str] | None = None) -> int:
         except KeyboardInterrupt:
             session.exit_code = 130
             if debug_log.is_enabled():
-                debug_log.warn("cli", "interrupted by KeyboardInterrupt (exit_code=130)")
+                debug_log.warn(
+                    "cli", "interrupted by KeyboardInterrupt (exit_code=130)"
+                )
             print("\n" + tr("已取消"), file=sys.stderr)
             return 130
         except BaseException as exc:

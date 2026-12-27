@@ -11,13 +11,11 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 from onomedit.core import debug_log
-from onomedit.core.pathitem import (
-    PATH_TYPE_EXT as PATH_TYPE_EXT,
-    PATH_TYPE_FULL as PATH_TYPE_FULL,
-    PATH_TYPE_NAME as PATH_TYPE_NAME,
-    PATH_TYPE_STEM as PATH_TYPE_STEM,
-    PATH_TYPES as PATH_TYPES,
-)
+from onomedit.core.pathitem import PATH_TYPE_EXT as PATH_TYPE_EXT
+from onomedit.core.pathitem import PATH_TYPE_FULL as PATH_TYPE_FULL
+from onomedit.core.pathitem import PATH_TYPE_NAME as PATH_TYPE_NAME
+from onomedit.core.pathitem import PATH_TYPE_STEM as PATH_TYPE_STEM
+from onomedit.core.pathitem import PATH_TYPES as PATH_TYPES
 from onomedit.core.rules import rule_from_dict, rule_to_dict
 from onomedit.i18n import SUPPORTED_LANGUAGES, ZH_CN, normalize_language, tr
 
@@ -133,7 +131,8 @@ def detect_default_editor() -> str:
     if editor_from_env:
         if debug_log.is_enabled():
             debug_log.event(
-                "config", f"detect_default_editor source=EDITOR editor={editor_from_env!r}"
+                "config",
+                f"detect_default_editor source=EDITOR editor={editor_from_env!r}",
             )
         return editor_from_env
     if os.name == "nt":
@@ -330,9 +329,7 @@ def _coerce(raw: str, current, dotted_path: str = "") -> object:
             return True
         if low in ("false", "0", "no", "off"):
             return False
-        raise ValueError(
-            tr("需要布尔值（true/false/1/0）: {value!r}", value=raw)
-        )
+        raise ValueError(tr("需要布尔值（true/false/1/0）: {value!r}", value=raw))
     if isinstance(current, int):
         try:
             return int(raw.strip())
@@ -360,20 +357,24 @@ def _coerce(raw: str, current, dotted_path: str = "") -> object:
 def validate_config_value(dotted_path: str, value: object) -> None:
     """Validate semantic constraints for values being updated by the user."""
     if dotted_path == "path_type" and value not in PATH_TYPES:
-        raise ValueError(tr(
-            "path_type {value!r} 不受支持；可选值: {choices}",
-            value=value,
-            choices=", ".join(PATH_TYPES),
-        ))
+        raise ValueError(
+            tr(
+                "path_type {value!r} 不受支持；可选值: {choices}",
+                value=value,
+                choices=", ".join(PATH_TYPES),
+            )
+        )
     if dotted_path == "sort_by":
         from onomedit.core.collection import SORT_BY_CHOICES
 
         if value not in SORT_BY_CHOICES:
-            raise ValueError(tr(
-                "sort_by {value!r} 不受支持；可选值: {choices}",
-                value=value,
-                choices=", ".join(SORT_BY_CHOICES),
-            ))
+            raise ValueError(
+                tr(
+                    "sort_by {value!r} 不受支持；可选值: {choices}",
+                    value=value,
+                    choices=", ".join(SORT_BY_CHOICES),
+                )
+            )
     if dotted_path == "subdirs_depth" and (
         isinstance(value, bool) or not isinstance(value, int) or value < 0
     ):

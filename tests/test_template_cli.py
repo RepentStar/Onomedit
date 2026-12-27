@@ -64,7 +64,9 @@ def test_cli_dry_run_shows_template_and_final_target_without_prompt(
     assert template_cli.exists()
 
 
-def test_pipe_paths_cannot_confirm_template_execution(template_cli, monkeypatch, capsys):
+def test_pipe_paths_cannot_confirm_template_execution(
+    template_cli, monkeypatch, capsys
+):
     monkeypatch.setattr(cli.sys, "stdin", io.StringIO(str(template_cli) + "\nyes\n"))
     assert cli.main(["rename"]) == 1
     assert template_cli.exists()
@@ -75,7 +77,9 @@ def test_noninteractive_no_editor_template_rejected_but_dry_run_allowed(
     template_cli, monkeypatch, capsys
 ):
     cfg = config_mod.load_config()
-    cfg.auto_rules = [Rule(scope="stem", kind="replace", find="photo", replace='${"goal"}')]
+    cfg.auto_rules = [
+        Rule(scope="stem", kind="replace", find="photo", replace='${"goal"}')
+    ]
     config_mod.save_config(cfg)
     monkeypatch.setattr(cli.sys, "stdin", io.StringIO("yes\n"))
     assert cli.main(["rename", str(template_cli), "--no-editor"]) == 1
@@ -92,7 +96,9 @@ def test_pipeline_run_requires_confirmation_capability(template_cli):
     assert template_cli.exists()
 
 
-def test_cli_preview_includes_requested_and_frozen_suffix(template_cli, monkeypatch, capsys):
+def test_cli_preview_includes_requested_and_frozen_suffix(
+    template_cli, monkeypatch, capsys
+):
     template_cli.with_name("goal.jpg").write_text("occupied")
     monkeypatch.setattr(cli.sys, "stdin", Terminal("\n"))
     assert cli.main(["rename", str(template_cli)]) == 0

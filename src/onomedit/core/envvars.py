@@ -144,7 +144,9 @@ class EnvVars:
         except OSError:
             return ""
         timestamp = st.st_mtime if name == "t" else st.st_ctime
-        return format_date(self._pattern(args), datetime.datetime.fromtimestamp(timestamp))
+        return format_date(
+            self._pattern(args), datetime.datetime.fromtimestamp(timestamp)
+        )
 
     @staticmethod
     def _file_parent(ctx: EnvContext | None) -> str:

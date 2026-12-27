@@ -92,7 +92,10 @@ def apply_compiled_rule(value: str, compiled: CompiledRule) -> str:
     rule = compiled.rule
     if compiled.invalid or not rule.enabled:
         return value
-    if compiled.condition_re is not None and compiled.condition_re.search(value) is None:
+    if (
+        compiled.condition_re is not None
+        and compiled.condition_re.search(value) is None
+    ):
         return value
     if rule.kind == KIND_REPLACE:
         if not rule.find:

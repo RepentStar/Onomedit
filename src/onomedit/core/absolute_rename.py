@@ -126,7 +126,14 @@ def build_absolute_moves(
             raise ValueError(row_error(line, old, target, exc)) from exc
 
         move = AbsoluteMove(
-            line, source, target, parent, occupant, skipped, case_only, is_dir=item.is_dir
+            line,
+            source,
+            target,
+            parent,
+            occupant,
+            skipped,
+            case_only,
+            is_dir=item.is_dir,
         )
         moves.append(move)
         source_ancestors.update(source.parent.ancestors())
@@ -314,9 +321,7 @@ class AbsoluteRenamer:
         try:
             if dependency is not None and dependency in failed_dependencies:
                 raise OSError(tr("待移动的目标占用项暂存或放置失败"))
-            landed = self._place(
-                move, temp or move.source.path, dependency is not None
-            )
+            landed = self._place(move, temp or move.source.path, dependency is not None)
         except (OSError, ValueError) as exc:
             failed_dependencies.add(index)
             self._record_failure(move, exc, temp)
@@ -371,7 +376,8 @@ class AbsoluteRenamer:
 
         if debug_log.is_enabled():
             debug_log.event(
-                "absolute_rename", f"AbsoluteRenamer cycle_precheck_ok size={len(cycle)}"
+                "absolute_rename",
+                f"AbsoluteRenamer cycle_precheck_ok size={len(cycle)}",
             )
 
         placed: list[tuple[int, str, str]] = []

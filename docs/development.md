@@ -21,21 +21,31 @@ uv run onomedit gui
 
 ## 可选依赖
 
-| Extra | 依赖 | 用途 |
-| ----- | ---- | ---- |
-| `gui` | `ttkbootstrap` | 图形界面 |
-| `dnd` | `tkinterdnd2` | GUI 文件拖拽 |
-| `img` | `Pillow` | 可选图片信息能力 |
-| `win` | `pywin32` | Windows Shell 扩展属性读取 |
+| Extra | 依赖           | 用途                       |
+| ----- | -------------- | -------------------------- |
+| `gui` | `ttkbootstrap` | 图形界面                   |
+| `dnd` | `tkinterdnd2`  | GUI 文件拖拽               |
+| `img` | `Pillow`       | 可选图片信息能力           |
+| `win` | `pywin32`      | Windows Shell 扩展属性读取 |
 
 ## 项目结构
 
-| 目录 | 用途 |
-| ---- | ---- |
+| 目录                                         | 用途                         |
+| -------------------------------------------- | ---------------------------- |
 | [`src/onomedit/core`](../src/onomedit/core/) | 路径收集、规则、重命名与恢复 |
-| [`src/onomedit/gui`](../src/onomedit/gui/) | 图形界面、设置与确认窗口 |
-| [`scripts`](../scripts/) | 打包脚本与冒烟检查 |
-| [`tests`](../tests/) | 自动化测试 |
+| [`src/onomedit/gui`](../src/onomedit/gui/)   | 图形界面、设置与确认窗口     |
+| [`scripts`](../scripts/)                     | 打包脚本与冒烟检查           |
+| [`tests`](../tests/)                         | 自动化测试                   |
+
+## 代码风格
+
+格式化工具为 [ruff](https://docs.astral.sh/ruff/)
+
+```bash
+uv run ruff check src tests scripts        # lint 检查
+uv run ruff check --fix src tests scripts  # 自动修复
+uv run ruff format src tests scripts       # 格式化
+```
 
 ## 检查与测试
 
@@ -58,8 +68,8 @@ pwsh scripts/build_nuitka.ps1              # 全部： full + cli + gui
 pwsh scripts/build_nuitka.ps1 -Target cli  # 只构建纯 cli 版
 ```
 
-| 目标 | 入口 | 产物 | 控制台 |
-| ---- | ---- | ---- | ------ |
-| `full` | [`scripts/nuitka_entry.py`](../scripts/nuitka_entry.py) | `dist\onomedit.exe` | 有 |
-| `cli` | [`scripts/nuitka_entry.py`](../scripts/nuitka_entry.py) | `dist\onomedit-cli.exe` | 有 |
-| `gui` | [`scripts/nuitka_entry_gui.py`](../scripts/nuitka_entry_gui.py) | `dist\onomedit-gui.exe` | 无 |
+| 目标   | 入口                                                            | 产物                    | 控制台 |
+| ------ | --------------------------------------------------------------- | ----------------------- | ------ |
+| `full` | [`scripts/nuitka_entry.py`](../scripts/nuitka_entry.py)         | `dist\onomedit.exe`     | 有     |
+| `cli`  | [`scripts/nuitka_entry.py`](../scripts/nuitka_entry.py)         | `dist\onomedit-cli.exe` | 有     |
+| `gui`  | [`scripts/nuitka_entry_gui.py`](../scripts/nuitka_entry_gui.py) | `dist\onomedit-gui.exe` | 无     |

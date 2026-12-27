@@ -104,7 +104,9 @@ def test_recursive_rename_preserves_parents_and_extensions(tmp_path, isolated_co
     cfg = _cfg(
         tmp_path,
         open_editor=False,
-        auto_rules=[Rule(scope="stem", kind="replace", find="report", replace="renamed")],
+        auto_rules=[
+            Rule(scope="stem", kind="replace", find="report", replace="renamed")
+        ],
     )
     pipeline = RenamePipeline(cfg, recursive=True)
     # 多模式、显式路径重叠时，每个文件只处理一次。
@@ -139,10 +141,14 @@ def test_stem_rule_preserves_dotted_directory_name(tmp_path, isolated_config):
         tmp_path,
         open_editor=False,
         expand_subdirs=False,
-        auto_rules=[Rule(scope="stem", kind="replace", find="sample", replace="folder")],
+        auto_rules=[
+            Rule(scope="stem", kind="replace", find="sample", replace="folder")
+        ],
     )
     outcome = RenamePipeline(cfg).run_editor_mode([str(folder)])
-    assert outcome.result.success == [(str(folder), str(tmp_path / "folder.part1.part2"))]
+    assert outcome.result.success == [
+        (str(folder), str(tmp_path / "folder.part1.part2"))
+    ]
     assert (tmp_path / "folder.part1.part2").is_dir()
 
 
@@ -166,10 +172,17 @@ def test_template_counter_continues_across_files(tmp_path, isolated_config):
         tmp_path,
         open_editor=False,
         auto_rules=[
-            Rule(scope="name", kind="regex", find=r"^.*$", replace="img_${seq(width=3)}.txt")
+            Rule(
+                scope="name",
+                kind="regex",
+                find=r"^.*$",
+                replace="img_${seq(width=3)}.txt",
+            )
         ],
     )
-    RenamePipeline(cfg, confirm_template=lambda plan, dry_run: True).run_editor_mode(paths)
+    RenamePipeline(cfg, confirm_template=lambda plan, dry_run: True).run_editor_mode(
+        paths
+    )
     assert (tmp_path / "img_001.txt").exists()
     assert (tmp_path / "img_002.txt").exists()
     assert (tmp_path / "img_003.txt").exists()
@@ -248,6 +261,7 @@ def test_prepare_plan_cleans_editor_file_when_planning_fails(
         return [PathItem(source)], [str(source)], temp_file
 
     monkeypatch.setattr(pipeline, "prepare", prepared)
+
     def fail_plan(*_args):
         raise ValueError("bad plan")
 
@@ -282,9 +296,7 @@ def test_restore_last(tmp_path, isolated_config):
     assert not (tmp_path / "renamed.txt").exists()
 
 
-def test_restore_preserves_replacement_file_with_same_path(
-    tmp_path, isolated_config
-):
+def test_restore_preserves_replacement_file_with_same_path(tmp_path, isolated_config):
     source = tmp_path / "original.txt"
     renamed = tmp_path / "renamed.txt"
     source.write_text("tracked", encoding="utf-8")
@@ -883,10 +895,13 @@ def test_restore_walks_sessions_backwards_without_touching_forward_logs(tmp_path
     assert first.read_text(encoding="utf-8") == "second"
     assert restore(log).total == 0
     assert log.undo.load().cursor == "Done"
-    assert tuple(
-        path.read_bytes()
-        for path in (log.last_path, log.history_path, log.identity_path)
-    ) == before
+    assert (
+        tuple(
+            path.read_bytes()
+            for path in (log.last_path, log.history_path, log.identity_path)
+        )
+        == before
+    )
 
 
 def test_empty_rename_session_does_not_hide_previous_session(tmp_path):
@@ -1236,13 +1251,16 @@ def test_first_rename_archives_history_without_last(
         log.last_path.write_bytes(b"")
     rules = []
     if rename_outcome != "noop":
-        rules.append(Rule(scope="stem", kind="replace", find="source", replace="target"))
+        rules.append(
+            Rule(scope="stem", kind="replace", find="source", replace="target")
+        )
     cfg = _cfg(tmp_path, open_editor=False, auto_rules=rules)
 
     assert log.restore_snapshot().pairs == []
     assert log.restore_snapshot(all_history=True).pairs == [(str(old), str(renamed))]
     with monkeypatch.context() as patch:
         if rename_outcome == "failure":
+
             def fail_move(_old, _target):
                 raise OSError("simulated move failure")
 
@@ -1312,7 +1330,13 @@ def test_restore_uses_actual_numbered_target_when_consuming_entry(tmp_path):
 @pytest.mark.parametrize("path_type", ["name", "stem", "ext"])
 @pytest.mark.parametrize(
     "edited",
-    ["../escaped.txt", "sub/escaped.txt", r"sub\escaped.txt", "/etc/passwd", r"C:\evil\x.txt"],
+    [
+        "../escaped.txt",
+        "sub/escaped.txt",
+        r"sub\escaped.txt",
+        "/etc/passwd",
+        r"C:\evil\x.txt",
+    ],
 )
 def test_non_full_sanitize_prevents_path_traversal(tmp_path, path_type, edited):
     source = tmp_path / "photo.jpg"
@@ -1391,7 +1415,9 @@ def test_rules_do_not_resplit_edited_makefile_bak_or_archive_tar(tmp_path):
         path_type="ext",
         auto_rules=[Rule(scope="stem", kind="convert", convert="upper")],
     )
-    out_ext = RenamePipeline(cfg_ext).plan_editor_mode([str(archive)], edited_lines=[""])
+    out_ext = RenamePipeline(cfg_ext).plan_editor_mode(
+        [str(archive)], edited_lines=[""]
+    )
     assert out_ext.pairs == ((str(archive), str(tmp_path / "ARCHIVE.TAR")),)
 
 
@@ -1526,8 +1552,7 @@ def test_read_lines_allows_empty_file_for_single_ext_mode(tmp_path, isolated_con
 
 @pytest.mark.parametrize(
     "bad_name",
-    ["", ".", "..", "sub/", "/"]
-    + (["sub\\", "\\"] if os.altsep else []),
+    ["", ".", "..", "sub/", "/"] + (["sub\\", "\\"] if os.altsep else []),
 )
 def test_unsanitized_name_mode_rejects_empty_dot_and_trailing_separator(
     tmp_path, bad_name
@@ -1544,8 +1569,7 @@ def test_unsanitized_name_mode_rejects_empty_dot_and_trailing_separator(
 
 @pytest.mark.parametrize(
     "bad_stem",
-    ["", ".", "..", "sub/", "/"]
-    + (["sub\\", "\\"] if os.altsep else []),
+    ["", ".", "..", "sub/", "/"] + (["sub\\", "\\"] if os.altsep else []),
 )
 @pytest.mark.parametrize("is_dir", [False, True])
 def test_unsanitized_stem_mode_rejects_empty_dot_and_trailing_separator(

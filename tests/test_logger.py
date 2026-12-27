@@ -91,10 +91,16 @@ def test_missing_files_no_error(logger):
     logger.record_error("x")  # 不崩
 
 
-def test_clear_history_removes_only_history_targets_and_preserves_lock_and_unrelated_files(logger):
+def test_clear_history_removes_only_history_targets_and_preserves_lock_and_unrelated_files(
+    logger,
+):
     targets = [
-        "last.log", "history.log", *(f"history.{i}.log" for i in range(1, 6)),
-        "error.log", "identity.jsonl", "undo.json",
+        "last.log",
+        "history.log",
+        *(f"history.{i}.log" for i in range(1, 6)),
+        "error.log",
+        "identity.jsonl",
+        "undo.json",
     ]
     logger.log_dir.mkdir(exist_ok=True)
     for name in [*targets, "operation.lock", "unrelated.txt"]:
@@ -102,7 +108,10 @@ def test_clear_history_removes_only_history_targets_and_preserves_lock_and_unrel
 
     logger.clear_history()
 
-    assert {path.name for path in logger.log_dir.iterdir()} == {"operation.lock", "unrelated.txt"}
+    assert {path.name for path in logger.log_dir.iterdir()} == {
+        "operation.lock",
+        "unrelated.txt",
+    }
 
 
 def test_clear_history_succeeds_when_targets_are_missing(logger):
@@ -249,6 +258,7 @@ def test_undo_first_save_failure_never_leaves_zero_byte_undo_json(logger, monkey
 def test_log_operations_reject_symlink_targets(tmp_path, monkeypatch, filename):
     import stat as stat_mod
     from types import SimpleNamespace
+
     from onomedit.core import undo as undo_mod
 
     log_dir = tmp_path / "logs"

@@ -63,7 +63,7 @@ def _foreground_editor_cmd(tmp_path, *args):
     else:
         wrapper.write_text(
             f"#!/bin/sh\nexec {shlex.quote(sys.executable)} "
-            f"{shlex.quote(str(fakeditor))} \"$@\"\n",
+            f'{shlex.quote(str(fakeditor))} "$@"\n',
             encoding="utf-8",
         )
         wrapper.chmod(0o755)
@@ -71,9 +71,7 @@ def _foreground_editor_cmd(tmp_path, *args):
 
 
 @pytest.mark.parametrize("multi_tab", [False, True])
-def test_neovim_quick_exit_without_changes_returns_on_process_exit(
-    tmp_path, multi_tab
-):
+def test_neovim_quick_exit_without_changes_returns_on_process_exit(tmp_path, multi_tab):
     p = _write(tmp_path)
     sig = tempfile_mgr.signature(p)
 
@@ -392,9 +390,7 @@ def test_windows_batch_editor_blocks_metacharacter_injection_and_handles_spaces(
     injected_value = f"ok&echo pwned>{marker}"
     p2 = _write(safe_amp_dir, "names2.txt")
     sig2 = tempfile_mgr.signature(p2)
-    editor.launch_and_wait(
-        f'"{wrapper}" set 1 "{injected_value}"', p2, sig2, timeout=5
-    )
+    editor.launch_and_wait(f'"{wrapper}" set 1 "{injected_value}"', p2, sig2, timeout=5)
     assert p2.read_text(encoding="utf-8") == injected_value + "\n"
     assert not marker.exists()
 
@@ -458,9 +454,7 @@ def test_explicit_wait_flag_returns_on_quick_exit_without_polling(
     monkeypatch.setattr(editor, "_resolve_command", lambda args: (args[0], False))
     monkeypatch.setattr(editor, "_focus_editor_window", lambda _pid: None)
     monkeypatch.setattr(editor.subprocess, "Popen", fake_popen)
-    monkeypatch.setattr(
-        editor, "_poll_save", lambda *a, **kw: polled.append((a, kw))
-    )
+    monkeypatch.setattr(editor, "_poll_save", lambda *a, **kw: polled.append((a, kw)))
 
     editor.launch_and_wait(
         f"code {wait_flag}",

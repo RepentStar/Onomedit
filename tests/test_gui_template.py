@@ -44,7 +44,9 @@ def test_template_confirmation_cannot_be_skipped_when_config_requests_it(monkeyp
     from onomedit.gui import app
 
     created = []
-    monkeypatch.setattr(app, "ListWindow", lambda *args, **kwargs: created.append((args, kwargs)))
+    monkeypatch.setattr(
+        app, "ListWindow", lambda *args, **kwargs: created.append((args, kwargs))
+    )
     window = app.MainWindow.__new__(app.MainWindow)
     window._busy = True
     window.root = GuiRoot()
@@ -120,7 +122,9 @@ def test_editor_and_direct_rules_both_use_shared_plan_entry(monkeypatch, tmp_pat
         window.path_type_var = Value(cfg.path_type)
         window.depth_var = Value("0")
         window.depth_spin = SimpleNamespace(focus_set=lambda: None)
-        window.listbox = SimpleNamespace(get=lambda *_args: (str(tmp_path / "source.txt"),))
+        window.listbox = SimpleNamespace(
+            get=lambda *_args: (str(tmp_path / "source.txt"),)
+        )
         window._refresh = lambda **_kwargs: 0
         shown = []
         window._show_list = lambda *args, **kwargs: shown.append((args, kwargs))
@@ -135,14 +139,13 @@ def test_editor_and_direct_rules_both_use_shared_plan_entry(monkeypatch, tmp_pat
     ]
 
 
-def test_cancelling_template_confirmation_does_not_execute_or_change_files(
-    tmp_path
-):
+def test_cancelling_template_confirmation_does_not_execute_or_change_files(tmp_path):
     from onomedit.gui import listview
 
     source = tmp_path / "source.txt"
     source.write_text("payload", encoding="utf-8")
     calls = []
+
     class Pipeline:
         def execute_plan(self, *_args, **_kwargs):
             calls.append("execute")
@@ -228,6 +231,7 @@ def test_template_rows_show_required_fields_with_horizontal_scroll(monkeypatch):
     from onomedit.gui import listview
 
     set_language("en-US")
+
     class Widget:
         def __init__(self, *_args, **kwargs):
             self.kwargs = kwargs
@@ -287,7 +291,13 @@ def test_template_rows_show_required_fields_with_horizontal_scroll(monkeypatch):
     tree = tree_widget[0]
     assert tree.columns == ["old", "template", "requested", "actual", "status"]
     assert tree.rows == [
-        ["source.txt", "edited-${stem}", "edited-target.txt", "actual-target.txt", "Conflict resolved"]
+        [
+            "source.txt",
+            "edited-${stem}",
+            "edited-target.txt",
+            "actual-target.txt",
+            "Conflict resolved",
+        ]
     ]
     assert "horizontal" in scrollbars
     assert tree.options["xscrollcommand"] is not None
@@ -420,7 +430,9 @@ def test_listview_localizes_template_status_without_changing_internal_keys(
 
     set_language(language)
     internal_keys = ("ready", "unchanged", "conflict-resolved")
-    assert [listview._localize_template_status(key) for key in internal_keys] == expected
+    assert [
+        listview._localize_template_status(key) for key in internal_keys
+    ] == expected
 
 
 @pytest.mark.parametrize(
@@ -649,7 +661,9 @@ def test_settings_window_syncs_auto_rules_state_and_preserves_value_on_save(
         monkeypatch.setattr(settings.ttk, name, FakeWidget)
 
     saved = []
-    monkeypatch.setattr(settings.config_mod, "save_config", lambda cfg: saved.append(cfg))
+    monkeypatch.setattr(
+        settings.config_mod, "save_config", lambda cfg: saved.append(cfg)
+    )
     monkeypatch.setattr(settings.config_mod, "validate_config", lambda _cfg: None)
     monkeypatch.setattr(settings.config_mod, "ensure_default_editor", lambda _cfg: None)
 

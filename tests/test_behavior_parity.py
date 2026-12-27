@@ -13,7 +13,6 @@ from onomedit.core.logger import RenameLogger
 from onomedit.core.pipeline import RenamePipeline, Renamer, restore
 from onomedit.core.undo import UndoStore
 
-
 MODES = ["default", "all", "partial"]
 
 

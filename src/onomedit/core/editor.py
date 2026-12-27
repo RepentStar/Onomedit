@@ -133,9 +133,7 @@ def split_command(cmd: str) -> list[str]:
 
 def _has_windows_path_component(command: str) -> bool:
     return (
-        "\\" in command
-        or "/" in command
-        or (len(command) >= 2 and command[1] == ":")
+        "\\" in command or "/" in command or (len(command) >= 2 and command[1] == ":")
     )
 
 

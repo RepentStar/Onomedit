@@ -39,18 +39,55 @@ def cli_language(isolated_config):
     "argv, zh, en, preserved",
     [
         (["not-a-command"], "未知子命令", "invalid choice", "'not-a-command'"),
-        (["config", "set", "editor"], "缺少必填参数", "the following arguments are required", "value"),
-        (["rename", "--surprise=中文路径"], "无法识别的参数", "unrecognized arguments", "--surprise=中文路径"),
+        (
+            ["config", "set", "editor"],
+            "缺少必填参数",
+            "the following arguments are required",
+            "value",
+        ),
+        (
+            ["rename", "--surprise=中文路径"],
+            "无法识别的参数",
+            "unrecognized arguments",
+            "--surprise=中文路径",
+        ),
         (["rename", "--bogus"], "无法识别的参数", "unrecognized arguments", "--bogus"),
-        (["rename", "--path-type", "中文路径"], "无效选项", "invalid choice", "'中文路径'"),
+        (
+            ["rename", "--path-type", "中文路径"],
+            "无效选项",
+            "invalid choice",
+            "'中文路径'",
+        ),
         (["rename", "--d"], "选项不明确", "ambiguous option", "--d"),
-        (["rename", "--depth", "中文值"], "无效整数值", "invalid int value", "'中文值'"),
-        (["rename", "--timeout", "bad-float"], "无效数值", "invalid float value", "'bad-float'"),
-        (["rename", "--path-type"], "需要一个参数", "expected one argument", "--path-type"),
-        (["rename", "--exclude"], "至少需要一个参数", "expected at least one argument", "--exclude"),
+        (
+            ["rename", "--depth", "中文值"],
+            "无效整数值",
+            "invalid int value",
+            "'中文值'",
+        ),
+        (
+            ["rename", "--timeout", "bad-float"],
+            "无效数值",
+            "invalid float value",
+            "'bad-float'",
+        ),
+        (
+            ["rename", "--path-type"],
+            "需要一个参数",
+            "expected one argument",
+            "--path-type",
+        ),
+        (
+            ["rename", "--exclude"],
+            "至少需要一个参数",
+            "expected at least one argument",
+            "--exclude",
+        ),
     ],
 )
-def test_parser_errors_follow_config_language(cli_language, capsys, language, argv, zh, en, preserved):
+def test_parser_errors_follow_config_language(
+    cli_language, capsys, language, argv, zh, en, preserved
+):
     from onomedit.cli import main
 
     cli_language(language)
@@ -68,7 +105,9 @@ def test_parser_errors_follow_config_language(cli_language, capsys, language, ar
 
 
 @pytest.mark.parametrize("language", ["zh-CN", "en-US"])
-def test_parser_localization_preserves_invalid_completion_value(cli_language, capsys, language):
+def test_parser_localization_preserves_invalid_completion_value(
+    cli_language, capsys, language
+):
     from onomedit.cli import main
 
     cli_language(language)
@@ -155,8 +194,13 @@ def test_auto_rule_validation_errors_follow_language_and_keep_raw_json(
 
 
 @pytest.mark.parametrize("language", ["zh-CN", "en-US"])
-@pytest.mark.parametrize("topic", [None, "config", "rename", "restore", "history", "gui", "version", "completion"])
-def test_all_help_localizes_headings_and_examples(cli_language, capsys, language, topic):
+@pytest.mark.parametrize(
+    "topic",
+    [None, "config", "rename", "restore", "history", "gui", "version", "completion"],
+)
+def test_all_help_localizes_headings_and_examples(
+    cli_language, capsys, language, topic
+):
     from onomedit.cli import main
 
     cli_language(language)
@@ -173,12 +217,20 @@ def test_all_help_localizes_headings_and_examples(cli_language, capsys, language
 
 
 @pytest.mark.parametrize("language", ["zh-CN", "en-US"])
-def test_config_help_nested_epilogs_and_rename_help_preserve_information(cli_language, capsys, language):
+def test_config_help_nested_epilogs_and_rename_help_preserve_information(
+    cli_language, capsys, language
+):
     from onomedit.cli import build_parser
 
     cli_language(language)
-    commands = next(a for a in build_parser()._actions if isinstance(a, argparse._SubParsersAction)).choices
-    config_actions = next(a for a in commands["config"]._actions if isinstance(a, argparse._SubParsersAction)).choices
+    commands = next(
+        a for a in build_parser()._actions if isinstance(a, argparse._SubParsersAction)
+    ).choices
+    config_actions = next(
+        a
+        for a in commands["config"]._actions
+        if isinstance(a, argparse._SubParsersAction)
+    ).choices
     for parser in config_actions.values():
         text = parser.format_help()
         assert ("示例:" if language == "zh-CN" else "Examples:") in text
@@ -186,13 +238,20 @@ def test_config_help_nested_epilogs_and_rename_help_preserve_information(cli_lan
             assert not re.search(r"[\u4e00-\u9fff]", text)
     text = " ".join(commands["rename"].format_help().split())
     if language == "en-US":
-        for detail in ("mtime (modification time)", "ctime (creation time)", "repeatable", "exclude.*"):
+        for detail in (
+            "mtime (modification time)",
+            "ctime (creation time)",
+            "repeatable",
+            "exclude.*",
+        ):
             assert detail in text
 
 
 @pytest.mark.parametrize("language", ["zh-CN", "en-US"])
 @pytest.mark.parametrize("argv", [[], ["gui"]])
-def test_gui_dependency_error_is_localized(cli_language, monkeypatch, capsys, language, argv):
+def test_gui_dependency_error_is_localized(
+    cli_language, monkeypatch, capsys, language, argv
+):
     from onomedit.cli import main
 
     cli_language(language)
@@ -210,36 +269,55 @@ def test_gui_dependency_error_is_localized(cli_language, monkeypatch, capsys, la
     assert "原始系统错误 {not-a-template}" in captured.err
     assert ("GUI 依赖" if language == "zh-CN" else "GUI dependency") in captured.err
     if not argv:
-        assert ("启动 Onomedit" if language == "zh-CN" else "Starting the Onomedit") in captured.out
+        assert (
+            "启动 Onomedit" if language == "zh-CN" else "Starting the Onomedit"
+        ) in captured.out
     else:
         assert captured.out == ""
 
 
 @pytest.mark.parametrize("language", ["zh-CN", "en-US"])
-def test_rename_log_failure_and_warning_keep_dynamic_text(cli_language, capsys, language):
+def test_rename_log_failure_and_warning_keep_dynamic_text(
+    cli_language, capsys, language
+):
     from onomedit.cli import _print_rename_result
 
     cli_language(language)
-    result = SimpleNamespace(success=[("old", "new")], failed=[], skipped=[], total=1,
-                             log_errors=["系统错误 {keep} 中文路径"], identity_warnings=["动态警告 {keep}"])
+    result = SimpleNamespace(
+        success=[("old", "new")],
+        failed=[],
+        skipped=[],
+        total=1,
+        log_errors=["系统错误 {keep} 中文路径"],
+        identity_warnings=["动态警告 {keep}"],
+    )
     assert _print_rename_result(result) == 1
     captured = capsys.readouterr()
-    assert ("日志写入失败，文件已移动:" if language == "zh-CN" else "Log write failed after files moved:") in captured.err
+    assert (
+        "日志写入失败，文件已移动:"
+        if language == "zh-CN"
+        else "Log write failed after files moved:"
+    ) in captured.err
     assert ("提示:" if language == "zh-CN" else "Tip:") in captured.err
     assert "系统错误 {keep} 中文路径" in captured.err
     assert "动态警告 {keep}" in captured.err
 
 
 @pytest.mark.parametrize("language", ["zh-CN", "en-US"])
-@pytest.mark.parametrize("key,value,zh,en", [
-    ("path_type", "中文值", "不受支持", "is not supported"),
-    ("sort_by", "中文值", "不受支持", "is not supported"),
-    ("language", "fr-FR", "不支持的语言", "unsupported language"),
-    ("subdirs_depth", "中文值", "整数值", "integer"),
-    ("editor_timeout", "中文值", "数值", "number"),
-    ("auto_rules", "not-json", "有效 JSON", "valid JSON"),
-])
-def test_config_validation_errors_are_localized(cli_language, capsys, language, key, value, zh, en):
+@pytest.mark.parametrize(
+    "key,value,zh,en",
+    [
+        ("path_type", "中文值", "不受支持", "is not supported"),
+        ("sort_by", "中文值", "不受支持", "is not supported"),
+        ("language", "fr-FR", "不支持的语言", "unsupported language"),
+        ("subdirs_depth", "中文值", "整数值", "integer"),
+        ("editor_timeout", "中文值", "数值", "number"),
+        ("auto_rules", "not-json", "有效 JSON", "valid JSON"),
+    ],
+)
+def test_config_validation_errors_are_localized(
+    cli_language, capsys, language, key, value, zh, en
+):
     from onomedit.cli import main
 
     cli_language(language)
@@ -302,7 +380,9 @@ def test_config_commands_report_save_failure_without_traceback(
     assert main(argv) == 1
     captured = capsys.readouterr()
     expected = "保存配置失败" if language == "zh-CN" else "Could not save configuration"
-    assert captured.err.startswith(f"错误: {expected}: " if language == "zh-CN" else f"Error: {expected}: ")
+    assert captured.err.startswith(
+        f"错误: {expected}: " if language == "zh-CN" else f"Error: {expected}: "
+    )
     assert "disk unavailable" in captured.err
     assert "Traceback" not in captured.err
     assert captured.out == ""
@@ -324,14 +404,21 @@ def test_help_unknown_topic_is_usage_error(cli_language, capsys, language):
     "language, expected",
     [
         ("zh-CN", "错误: 没有可处理的文件（路径不存在或剪贴板为空）"),
-        ("en-US", "Error: No files to process (paths do not exist or the clipboard is empty)"),
+        (
+            "en-US",
+            "Error: No files to process (paths do not exist or the clipboard is empty)",
+        ),
     ],
 )
-def test_rename_missing_paths_uses_shared_fixed_message(cli_language, capsys, language, expected):
+def test_rename_missing_paths_uses_shared_fixed_message(
+    cli_language, capsys, language, expected
+):
     from onomedit.cli import main
 
     cli_language(language)
-    assert main(["rename", "missing-file-for-i18n-test", "--no-editor", "--dry-run"]) == 1
+    assert (
+        main(["rename", "missing-file-for-i18n-test", "--no-editor", "--dry-run"]) == 1
+    )
     captured = capsys.readouterr()
     assert captured.err.strip() == expected
     assert captured.out == ""
@@ -344,13 +431,17 @@ def test_rename_missing_paths_uses_shared_fixed_message(cli_language, capsys, la
         ("en-US", "No files remain after applying exclusion rules"),
     ],
 )
-def test_rename_excluded_paths_uses_shared_fixed_message(cli_language, capsys, language, expected, tmp_path):
+def test_rename_excluded_paths_uses_shared_fixed_message(
+    cli_language, capsys, language, expected, tmp_path
+):
     from onomedit.cli import main
 
     cli_language(language)
     source = tmp_path / "excluded.txt"
     source.touch()
-    assert main(["rename", str(source), "--exclude", "f", "--no-editor", "--dry-run"]) == 1
+    assert (
+        main(["rename", str(source), "--exclude", "f", "--no-editor", "--dry-run"]) == 1
+    )
     captured = capsys.readouterr()
     assert expected in captured.err
     assert captured.out == ""
@@ -398,13 +489,18 @@ def test_rename_no_gitignore_keeps_ignored_candidate_without_changing_config(
     config_mod.save_config(cfg)
     config_before = config_mod.config_path().read_bytes()
 
-    assert main(["rename", "ignored.txt", "--no-gitignore", "--no-editor", "--dry-run"]) == 0
+    assert (
+        main(["rename", "ignored.txt", "--no-gitignore", "--no-editor", "--dry-run"])
+        == 0
+    )
     output = capsys.readouterr().out
     assert "ignored.txt" in output
     assert config_mod.config_path().read_bytes() == config_before
 
 
-def test_rename_respects_config_gitignore_false(tmp_path, monkeypatch, isolated_config, capsys):
+def test_rename_respects_config_gitignore_false(
+    tmp_path, monkeypatch, isolated_config, capsys
+):
     from onomedit.cli import main
 
     root = tmp_path / "repo"
@@ -441,7 +537,10 @@ def test_rename_filters_gitignored_candidates_after_depth_expansion(
 
 @pytest.mark.parametrize(
     "language, expected",
-    [("zh-CN", "本次不按 Git 忽略规则过滤路径"), ("en-US", "Disable Git ignore filtering for this run")],
+    [
+        ("zh-CN", "本次不按 Git 忽略规则过滤路径"),
+        ("en-US", "Disable Git ignore filtering for this run"),
+    ],
 )
 def test_rename_help_describes_no_gitignore(cli_language, capsys, language, expected):
     from onomedit.cli import main
@@ -460,7 +559,9 @@ def test_rename_help_describes_no_gitignore(cli_language, capsys, language, expe
         ("en-US", "--absolute requires the full path type"),
     ],
 )
-def test_absolute_path_type_error_is_localized_and_preserves_option(cli_language, capsys, language, expected):
+def test_absolute_path_type_error_is_localized_and_preserves_option(
+    cli_language, capsys, language, expected
+):
     from onomedit.cli import main
 
     cli_language(language)
@@ -475,7 +576,10 @@ def test_absolute_path_type_error_is_localized_and_preserves_option(cli_language
     "language, expected",
     [
         ("zh-CN", "临时文件行数 1 与文件数 2 不一致，已中止（防止错位改名）"),
-        ("en-US", "The edit file has 1 lines for 2 files; operation cancelled to prevent mismatched renames"),
+        (
+            "en-US",
+            "The edit file has 1 lines for 2 files; operation cancelled to prevent mismatched renames",
+        ),
     ],
 )
 def test_edit_file_line_count_error_matches_shared_message(
@@ -494,14 +598,20 @@ def test_edit_file_line_count_error_matches_shared_message(
     assert main(["rename", *(str(path) for path in paths)]) == 1
     captured = capsys.readouterr()
     assert expected in captured.err
-    assert ("已写入临时文件:" if language == "zh-CN" else "Edit file created:") in captured.out
+    assert (
+        "已写入临时文件:" if language == "zh-CN" else "Edit file created:"
+    ) in captured.out
 
 
 @pytest.mark.parametrize(
     "language, title, target_label",
     [
         ("zh-CN", "检测到目标重名，已中止（未执行任何重命名）:", "  目标:"),
-        ("en-US", "Duplicate targets detected; operation cancelled before any rename:", "  Target:"),
+        (
+            "en-US",
+            "Duplicate targets detected; operation cancelled before any rename:",
+            "  Target:",
+        ),
     ],
 )
 def test_duplicate_target_error_matches_shared_message(
@@ -533,7 +643,9 @@ def test_duplicate_target_error_matches_shared_message(
         ("en-US", "expected a boolean (true/false/1/0): 'bad'"),
     ],
 )
-def test_boolean_config_error_uses_shared_fixed_message(cli_language, capsys, language, expected):
+def test_boolean_config_error_uses_shared_fixed_message(
+    cli_language, capsys, language, expected
+):
     from onomedit.cli import main
 
     cli_language(language)
@@ -543,8 +655,12 @@ def test_boolean_config_error_uses_shared_fixed_message(cli_language, capsys, la
     assert captured.out == ""
 
 
-@pytest.mark.parametrize("language, expected", [("zh-CN", "（空）"), ("en-US", "(empty)")])
-def test_empty_history_and_version_output_follow_language(cli_language, capsys, language, expected):
+@pytest.mark.parametrize(
+    "language, expected", [("zh-CN", "（空）"), ("en-US", "(empty)")]
+)
+def test_empty_history_and_version_output_follow_language(
+    cli_language, capsys, language, expected
+):
     from onomedit.cli import main
 
     cli_language(language)
@@ -557,8 +673,18 @@ def test_empty_history_and_version_output_follow_language(cli_language, capsys, 
 @pytest.mark.parametrize(
     "language, prompt, cancelled, success",
     [
-        ("zh-CN", "将清除当前及轮转历史日志、错误日志、身份侧车和撤销/恢复数据。确认继续? [y/N] ", "已取消清空历史", "历史记录已清空"),
-        ("en-US", "This clears current and rotated history logs, error logs, the identity sidecar, and undo/restore data. Continue? [y/N] ", "History clear cancelled", "History cleared"),
+        (
+            "zh-CN",
+            "将清除当前及轮转历史日志、错误日志、身份侧车和撤销/恢复数据。确认继续? [y/N] ",
+            "已取消清空历史",
+            "历史记录已清空",
+        ),
+        (
+            "en-US",
+            "This clears current and rotated history logs, error logs, the identity sidecar, and undo/restore data. Continue? [y/N] ",
+            "History clear cancelled",
+            "History cleared",
+        ),
     ],
 )
 @pytest.mark.parametrize("response", ["n", "", "yep", "no"])
@@ -577,10 +703,22 @@ def test_history_clear_cancels_unless_yes_response(
 
 @pytest.mark.parametrize(
     "language, prompt, success",
-    [("zh-CN", "将清除当前及轮转历史日志、错误日志、身份侧车和撤销/恢复数据。确认继续? [y/N] ", "历史记录已清空"),
-     ("en-US", "This clears current and rotated history logs, error logs, the identity sidecar, and undo/restore data. Continue? [y/N] ", "History cleared")],
+    [
+        (
+            "zh-CN",
+            "将清除当前及轮转历史日志、错误日志、身份侧车和撤销/恢复数据。确认继续? [y/N] ",
+            "历史记录已清空",
+        ),
+        (
+            "en-US",
+            "This clears current and rotated history logs, error logs, the identity sidecar, and undo/restore data. Continue? [y/N] ",
+            "History cleared",
+        ),
+    ],
 )
-def test_history_clear_accepts_yes(cli_language, monkeypatch, capsys, language, prompt, success):
+def test_history_clear_accepts_yes(
+    cli_language, monkeypatch, capsys, language, prompt, success
+):
     from onomedit.cli import main
 
     cli_language(language)
@@ -593,7 +731,9 @@ def test_history_clear_accepts_yes(cli_language, monkeypatch, capsys, language, 
     "language, success",
     [("zh-CN", "历史记录已清空"), ("en-US", "History cleared")],
 )
-def test_history_clear_yes_skips_input(cli_language, monkeypatch, capsys, language, success):
+def test_history_clear_yes_skips_input(
+    cli_language, monkeypatch, capsys, language, success
+):
     from onomedit.cli import main
 
     cli_language(language)
@@ -608,11 +748,19 @@ def test_history_clear_reports_logger_failure(cli_language, monkeypatch, capsys,
 
     cli_language("en-US")
     monkeypatch.setattr("builtins.input", lambda: "y")
-    monkeypatch.setattr(RenameLogger, "clear_history", lambda self: (_ for _ in ()).throw(OSError("disk full")))
+    monkeypatch.setattr(
+        RenameLogger,
+        "clear_history",
+        lambda self: (_ for _ in ()).throw(OSError("disk full")),
+    )
     assert main(args) == 1
     captured = capsys.readouterr()
     assert captured.err == "Error: disk full\n"
-    assert captured.out == ("This clears current and rotated history logs, error logs, the identity sidecar, and undo/restore data. Continue? [y/N] " if len(args) == 2 else "")
+    assert captured.out == (
+        "This clears current and rotated history logs, error logs, the identity sidecar, and undo/restore data. Continue? [y/N] "
+        if len(args) == 2
+        else ""
+    )
 
 
 def test_history_clear_eof_cancels(cli_language, monkeypatch, capsys):
@@ -621,10 +769,15 @@ def test_history_clear_eof_cancels(cli_language, monkeypatch, capsys):
     cli_language("zh-CN")
     monkeypatch.setattr("builtins.input", lambda: (_ for _ in ()).throw(EOFError()))
     assert main(["history", "clear"]) == 0
-    assert capsys.readouterr().out == "将清除当前及轮转历史日志、错误日志、身份侧车和撤销/恢复数据。确认继续? [y/N] 已取消清空历史\n"
+    assert (
+        capsys.readouterr().out
+        == "将清除当前及轮转历史日志、错误日志、身份侧车和撤销/恢复数据。确认继续? [y/N] 已取消清空历史\n"
+    )
 
 
-def test_history_without_clear_retains_last_and_all_behavior(cli_language, isolated_config, capsys):
+def test_history_without_clear_retains_last_and_all_behavior(
+    cli_language, isolated_config, capsys
+):
     from onomedit.cli import main
 
     cli_language("en-US")
@@ -1761,7 +1914,10 @@ def test_config_set_editor_quotes_whitespace_and_roundtrips(isolated_config, cap
     capsys.readouterr()
     assert editor.split_command(config_mod.load_config().editor) == [path_with_spaces]
 
-    assert main(["config", "set-editor", "--", path_with_spaces, "-multiInst", 'say "hi"']) == 0
+    assert (
+        main(["config", "set-editor", "--", path_with_spaces, "-multiInst", 'say "hi"'])
+        == 0
+    )
     capsys.readouterr()
     assert editor.split_command(config_mod.load_config().editor) == [
         path_with_spaces,

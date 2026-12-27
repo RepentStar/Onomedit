@@ -7,7 +7,7 @@ from datetime import datetime
 from enum import Enum
 
 
-class ValueType(str, Enum):
+class ValueType(str, Enum):  # noqa: UP042 -- StrEnum would change str()/format output
     STRING = "string"
     INTEGER = "integer"
     BOOLEAN = "boolean"
