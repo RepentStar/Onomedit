@@ -12,6 +12,8 @@
 
 日志位于同目录的 `log` 文件夹。配置缺失时会创建默认文件；JSON 损坏时，原文件会尽量改名为 `config.json.bak`，然后恢复默认
 
+启用 `--debug` 时，调试日志会实时追加到同目录的 `debug.log`（Windows 下为 `%APPDATA%\Onomedit\debug.log`）；未传 `--debug` 时不会创建该文件。`history clear` 只清除 `log/` 中的重命名历史与撤销数据，不会删除 `debug.log`
+
 ## 全部配置键
 
 | 键                  | 默认值    | 说明                                                                   |

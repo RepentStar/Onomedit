@@ -31,9 +31,19 @@ _VALUE_CHOICES: dict[str, list[str]] = {
 
 # 子命令 -> 布尔选项（无取值）。config 的子操作在 {config} 里单独处理。
 _BOOL_FLAGS: dict[str, list[str]] = {
-    "rename": ["--dry-run", "--no-editor", "--no-gitignore", "--absolute", "--multi-tab", "--reverse", "-r", "--recursive"],
-    "restore": ["--all", "--partial", "--yes"],
-    "history": ["--all"],
+    "rename": [
+        "--dry-run",
+        "--no-editor",
+        "--no-gitignore",
+        "--absolute",
+        "--multi-tab",
+        "--reverse",
+        "-r",
+        "--recursive",
+        "--debug",
+    ],
+    "restore": ["--all", "--partial", "--yes", "--debug"],
+    "history": ["--all", "--debug"],
 }
 _VALUE_FLAGS: dict[str, list[str]] = {
     "rename": [
@@ -85,6 +95,7 @@ _FLAG_TIPS: dict[str, str] = {
     "--all": "作用于全部历史",
     "--partial": "用编辑器筛选日志行",
     "--yes": "跳过恢复确认",
+    "--debug": "启用调试日志",
 }
 _VALUE_TIPS: dict[str, dict[str, str]] = {
     "--path-type": {
@@ -155,7 +166,7 @@ def completion_for(shell: str) -> str:
         "预览不执行", "跳过编辑器直接重命名", "使用绝对路径编辑（仅适用于 full）",
         "多标签编辑器适配", "反转排序顺序", "递归匹配通配符", "编辑器等待超时（秒）",
         "目录搜索深度（层级）", "重命名顺序", "排除的类型", "路径类型",
-        "作用于全部历史", "用编辑器筛选日志行", "设置配置项", "设置编辑器",
+        "作用于全部历史", "用编辑器筛选日志行", "启用调试日志", "设置配置项", "设置编辑器",
         "重置默认配置", "生成 {shell} 补全", "生成:", "安装到", "安装:", "用法:",
         "配合 PSCompletions 模块（候选带 tip 提示）。把本脚本存为独立文件后在",
         "$PROFILE 中 . 加载，或按 PSCompletions 的做法放置为补全文件。",
@@ -252,7 +263,7 @@ def _gen_bash() -> str:
             esac
             if [[ "$cur" != -* ]]; then
                 local i
-                for (( i=COMP_CWORD-1; i>=2; i-- )); do
+                for (( i=COMP_CWORD-1; i>cmd_idx; i-- )); do
                     if [[ "${{COMP_WORDS[i]}}" == -* ]]; then
                         if [ "${{COMP_WORDS[i]}}" = "--exclude" ]; then
                             COMPREPLY=( $(compgen -W "{exclude_vals}" -- "$cur") )
@@ -267,10 +278,16 @@ def _gen_bash() -> str:
 """
     restore_case = _bash_case("restore", _BOOL_FLAGS["restore"], [])
     history_case = '''        history)
-            if [ "$COMP_CWORD" -eq 2 ]; then
-                comps="clear --all"
-            elif [ "${COMP_WORDS[2]}" = "clear" ]; then
-                comps="--yes"
+            local act_idx=$((cmd_idx + 1))
+            while [ "$act_idx" -lt "$COMP_CWORD" ] && [ "${COMP_WORDS[act_idx]}" = "--debug" ]; do
+                act_idx=$((act_idx + 1))
+            done
+            if [ "$act_idx" -eq "$COMP_CWORD" ]; then
+                comps="clear --all --debug"
+            elif [ "${COMP_WORDS[act_idx]}" = "clear" ]; then
+                comps="--yes --debug"
+            elif [[ "$cur" == -* ]]; then
+                comps="--debug"
             else
                 comps=""
             fi
@@ -278,12 +295,38 @@ def _gen_bash() -> str:
 '''
     config_case = f"""\
         config)
-            if [ "$COMP_CWORD" -eq 2 ]; then
-                comps="set set-editor reset"
-            elif [ "$COMP_CWORD" -eq 3 ] && [ "${{COMP_WORDS[2]}}" = "set" ]; then
-                comps="{_config_key_list()}"
-            elif [ "$COMP_CWORD" -eq 4 ] && [ "${{COMP_WORDS[2]}}" = "set" ] && [ "${{COMP_WORDS[3]}}" = "language" ]; then
-                comps="zh-CN en-US"
+            local act_idx=$((cmd_idx + 1))
+            while [ "$act_idx" -lt "$COMP_CWORD" ] && [ "${{COMP_WORDS[act_idx]}}" = "--debug" ]; do
+                act_idx=$((act_idx + 1))
+            done
+            if [ "$act_idx" -eq "$COMP_CWORD" ]; then
+                if [[ "$cur" == -* ]]; then
+                    comps="--debug"
+                else
+                    comps="set set-editor reset"
+                fi
+            elif [ "${{COMP_WORDS[act_idx]}}" = "set" ]; then
+                if [ "$COMP_CWORD" -eq $((act_idx + 1)) ]; then
+                    if [[ "$cur" == -* ]]; then
+                        comps="--debug"
+                    else
+                        comps="{_config_key_list()}"
+                    fi
+                elif [ "$COMP_CWORD" -eq $((act_idx + 2)) ] && [ "${{COMP_WORDS[act_idx+1]}}" = "language" ]; then
+                    comps="zh-CN en-US"
+                elif [[ "$cur" == -* ]]; then
+                    comps="--debug"
+                else
+                    comps=""
+                fi
+            elif [ "${{COMP_WORDS[act_idx]}}" = "reset" ]; then
+                if [[ "$cur" == -* ]]; then
+                    comps="--debug"
+                else
+                    comps=""
+                fi
+            elif [ "${{COMP_WORDS[act_idx]}}" = "set-editor" ]; then
+                comps=""
             else
                 comps=""
             fi
@@ -294,30 +337,49 @@ def _gen_bash() -> str:
 # 安装到 ~/.bashrc:  source /path/to/onomedit.bash
 _onomedit()
 {{
-    local cur prev
+    local cur prev cmd cmd_idx sub_cword
     COMPREPLY=()
     cur="${{COMP_WORDS[COMP_CWORD]}}"
     prev="${{COMP_WORDS[COMP_CWORD-1]}}"
 
+    cmd=""
+    cmd_idx=1
+    while [ "$cmd_idx" -lt "$COMP_CWORD" ] && [ "${{COMP_WORDS[cmd_idx]}}" = "--debug" ]; do
+        cmd_idx=$((cmd_idx + 1))
+    done
+    if [ "$cmd_idx" -lt "$COMP_CWORD" ]; then
+        cmd="${{COMP_WORDS[cmd_idx]}}"
+    fi
+    sub_cword=$((COMP_CWORD - cmd_idx))
+
     local comps
-    if [ "$COMP_CWORD" -eq 1 ]; then
-        comps="{words}"
+    if [ -z "$cmd" ]; then
+        comps="{words} --debug"
     else
-        case "${{COMP_WORDS[1]}}" in
+        case "$cmd" in
 {rename_case}
 {restore_case}
 {history_case}
         completion)
-            if [ "$COMP_CWORD" -eq 2 ]; then
+            if [[ "$cur" == -* ]]; then
+                comps="--debug"
+            elif [ "$sub_cword" -eq 1 ]; then
                 comps="{_shell_list()}"
             fi
             ;;
         help)
-            if [ "$COMP_CWORD" -eq 2 ]; then
+            if [[ "$cur" == -* ]]; then
+                comps="--debug"
+            elif [ "$sub_cword" -eq 1 ]; then
                 comps="{words}"
             fi
             ;;
 {config_case}
+        gui|version)
+            if [[ "$cur" == -* ]]; then
+                comps="--debug"
+            fi
+            ;;
             *) comps="" ;;
         esac
     fi
@@ -348,6 +410,7 @@ def _bash_value_case(indent: int = 8) -> str:
 
 
 def _gen_zsh() -> str:
+    debug_tip = tr(_FLAG_TIPS["--debug"])
     return f"""#compdef onomedit onomedit.exe onomedit-cli onomedit-cli.exe
 # zsh completion for onomedit
 # 生成: onomedit completion zsh
@@ -367,8 +430,14 @@ _onomedit() {{
         'version:版本信息'
     )
 
+    while (( CURRENT > 2 )) && [[ "$words[2]" == --debug ]]; do
+        shift words
+        (( CURRENT-- ))
+    done
+
     if (( CURRENT == 2 )); then
         _describe -t commands 'onomedit 子命令' commands
+        _arguments -s '--debug[{debug_tip}]'
         return
     fi
 
@@ -378,7 +447,7 @@ _onomedit() {{
 {_zsh_rename_args()}
             ;;
         restore)
-            _arguments -s '--all[恢复全部历史]' '--partial[编辑器筛选日志行]' '--yes[跳过恢复确认]'
+            _arguments -s '--all[恢复全部历史]' '--partial[编辑器筛选日志行]' '--yes[跳过恢复确认]' '--debug[{debug_tip}]'
             ;;
         history)
             if (( CURRENT == 3 )); then
@@ -387,9 +456,11 @@ _onomedit() {{
                     'clear:{tr("清空历史")}'
                 )
                 _describe -t actions '{tr("操作")}' history_actions
-                _arguments -s '--all[{tr("查看全部历史")}]'
+                _arguments -s '--all[{tr("查看全部历史")}]' '--debug[{debug_tip}]'
             elif [[ "$words[3]" == clear ]]; then
-                _arguments -s '--yes[{tr("跳过清空确认")}]'
+                _arguments -s '--yes[{tr("跳过清空确认")}]' '--debug[{debug_tip}]'
+            else
+                _arguments -s '--debug[{debug_tip}]'
             fi
             ;;
         config)
@@ -405,17 +476,29 @@ _onomedit() {{
                     'reset:重置默认配置'
                 )
                 _describe -t actions 'config {tr("操作")}' config_actions
+                _arguments -s '--debug[{debug_tip}]'
+            elif [[ "$words[3]" != set-editor ]]; then
+                _arguments -s '--debug[{debug_tip}]'
             fi
             ;;
         completion)
             if (( CURRENT == 3 )); then
                 _values 'shell' {_shell_list()}
+                _arguments -s '--debug[{debug_tip}]'
+            else
+                _arguments -s '--debug[{debug_tip}]'
             fi
             ;;
         help)
             if (( CURRENT == 3 )); then
                 _values 'topic' completion config gui help history rename restore version
+                _arguments -s '--debug[{debug_tip}]'
+            else
+                _arguments -s '--debug[{debug_tip}]'
             fi
+            ;;
+        gui|version)
+            _arguments -s '--debug[{debug_tip}]'
             ;;
     esac
 }}
@@ -426,6 +509,7 @@ _onomedit
 
 def _zsh_rename_args() -> str:
     lines = [
+        f"                '--debug[{tr(_FLAG_TIPS['--debug'])}]'",
         "                '--dry-run[预览不执行]'",
         "                '--no-editor[跳过编辑器]'",
         f"                '--no-gitignore[{_flag_tip('--no-gitignore')}]'",
@@ -457,7 +541,6 @@ Register-ArgumentCompleter -Native -CommandName onomedit, onomedit.exe, onomedit
     # 已知子命令；只有完整命中才视为子命令。否则视为第一级补全——CommandElements
     # 会把正在补全的半截词也算作元素，直接取 $tokens[1] 会让一级子命令补全失效。
     $cmds = '{words}'.Split(' ')
-    $cmd = if ($tokens.Count -gt 1 -and $cmds -contains $tokens[1]) {{ $tokens[1] }} else {{ '' }}
 
     # 值型选项的取值
     $valueMap = @{{
@@ -482,22 +565,41 @@ def _pwsh_main_body(words: str) -> str:
     }}
     $argIdx = $prevIdx + 1
     $last = if ($prevIdx -ge 0) {{ $tokens[$prevIdx] }} else {{ '' }}
-    if ($cmd -eq 'config' -and $tokens.Count -gt 2 -and $tokens[2] -eq 'set') {{
-        if ($argIdx -eq 4 -and $tokens.Count -gt 3 -and $tokens[3] -eq 'language') {{
-            'zh-CN','en-US' | Where-Object {{ $_ -like "$wordToComplete*" }} |
-                ForEach-Object {{ [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) }}
+    $cmdIdx = 1
+    while ($cmdIdx -le $prevIdx -and $tokens[$cmdIdx] -eq '--debug') {{
+        $cmdIdx++
+    }}
+    $cmd = if ($cmdIdx -le $prevIdx -and $cmds -contains $tokens[$cmdIdx]) {{ $tokens[$cmdIdx] }} else {{ '' }}
+    $subArgIdx = $argIdx - $cmdIdx
+
+    if ($cmd -eq 'config') {{
+        $actIdx = $cmdIdx + 1
+        while ($actIdx -le $prevIdx -and $tokens[$actIdx] -eq '--debug') {{
+            $actIdx++
+        }}
+        if ($actIdx -le $prevIdx -and $tokens[$actIdx] -eq 'set') {{
+            if ($argIdx -eq ($actIdx + 2) -and $tokens.Count -gt ($actIdx + 1) -and $tokens[$actIdx + 1] -eq 'language') {{
+                'zh-CN','en-US' | Where-Object {{ $_ -like "$wordToComplete*" }} |
+                    ForEach-Object {{ [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) }}
+                return
+            }}
+            if ($argIdx -eq ($actIdx + 1)) {{
+                $setCandidates = if ($wordToComplete.StartsWith('-')) {{ @('--debug') }} else {{ $configKeys }}
+                $setCandidates | Where-Object {{ $_ -like "$wordToComplete*" }} |
+                    ForEach-Object {{ [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) }}
+                return
+            }}
+            if ($wordToComplete.StartsWith('-')) {{
+                @('--debug') | Where-Object {{ $_ -like "$wordToComplete*" }} |
+                    ForEach-Object {{ [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) }}
+            }}
             return
         }}
-        if ($argIdx -eq 3) {{
-            $configKeys | Where-Object {{ $_ -like "$wordToComplete*" }} |
-                ForEach-Object {{ [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) }}
-        }}
-        return
     }}
     if ($cmd -eq 'rename') {{
         $valueFlag = $last
         if (-not $valueMap.ContainsKey($valueFlag) -and -not $wordToComplete.StartsWith('-')) {{
-            for ($i = $prevIdx; $i -gt 1; $i--) {{
+            for ($i = $prevIdx; $i -gt $cmdIdx; $i--) {{
                 if ($tokens[$i].StartsWith('-')) {{
                     if ($tokens[$i] -eq '--exclude') {{ $valueFlag = '--exclude' }}
                     break
@@ -513,32 +615,58 @@ def _pwsh_main_body(words: str) -> str:
 
     $candidates = @()
     switch ($cmd) {{
-        '' {{ $candidates = $cmds }}
+        '' {{ $candidates = @($cmds) + '--debug' }}
         'rename' {{
             $candidates = {','.join(repr(flag) for flag in _BOOL_FLAGS['rename'])},
                 '--timeout','--depth','--sort-by','--exclude','--path-type'
         }}
-        'restore' {{ $candidates = '--all','--partial','--yes' }}
+        'restore' {{ $candidates = '--all','--partial','--yes','--debug' }}
         'history' {{
-            if ($tokens.Count -gt 2 -and $tokens[2] -eq 'clear') {{
-                $candidates = '--yes'
-            }} elseif ($argIdx -eq 2) {{
-                $candidates = 'clear','--all'
+            $actIdx = $cmdIdx + 1
+            while ($actIdx -le $prevIdx -and $tokens[$actIdx] -eq '--debug') {{
+                $actIdx++
+            }}
+            if ($actIdx -le $prevIdx -and $tokens[$actIdx] -eq 'clear') {{
+                $candidates = '--yes','--debug'
+            }} elseif ($argIdx -eq $actIdx) {{
+                $candidates = 'clear','--all','--debug'
+            }} elseif ($wordToComplete.StartsWith('-')) {{
+                $candidates = @('--debug')
             }}
         }}
         'config'  {{
-            if ($argIdx -eq 2) {{
-                $candidates = 'set','set-editor','reset'
+            $actIdx = $cmdIdx + 1
+            while ($actIdx -le $prevIdx -and $tokens[$actIdx] -eq '--debug') {{
+                $actIdx++
+            }}
+            if ($argIdx -eq $actIdx) {{
+                $candidates = if ($wordToComplete.StartsWith('-')) {{ @('--debug') }} else {{ 'set','set-editor','reset' }}
+            }} elseif ($actIdx -le $prevIdx -and $tokens[$actIdx] -eq 'reset' -and $wordToComplete.StartsWith('-')) {{
+                $candidates = @('--debug')
             }}
         }}
         'completion' {{
-            if ($argIdx -eq 2) {{
+            if ($wordToComplete.StartsWith('-')) {{
+                $candidates = @('--debug')
+            }} elseif ($subArgIdx -eq 1) {{
                 $candidates = {_ps_shell_array()}
             }}
         }}
         'help'    {{
-            if ($argIdx -eq 2) {{
+            if ($wordToComplete.StartsWith('-')) {{
+                $candidates = @('--debug')
+            }} elseif ($subArgIdx -eq 1) {{
                 $candidates = '{words}'.Split(' ')
+            }}
+        }}
+        'gui'     {{
+            if ($wordToComplete.StartsWith('-')) {{
+                $candidates = @('--debug')
+            }}
+        }}
+        'version' {{
+            if ($wordToComplete.StartsWith('-')) {{
+                $candidates = @('--debug')
             }}
         }}
         default   {{ $candidates = @() }}
@@ -552,6 +680,7 @@ def _pwsh_main_body(words: str) -> str:
 
 
 def _gen_fish() -> str:
+    debug_tip = tr(_FLAG_TIPS["--debug"])
     lines = [
         "# fish completion for onomedit",
         "# 生成: onomedit completion fish",
@@ -560,6 +689,9 @@ def _gen_fish() -> str:
     ]
     for sub in SUBCOMMANDS:
         lines.append(f"complete -c onomedit -f -n '__fish_use_subcommand' -a '{sub}'")
+    lines.append(
+        f"complete -c onomedit -f -n '__fish_use_subcommand' -l debug -d '{debug_tip}'"
+    )
     lines.append("")
     lines.extend(
         _fish_sub(
@@ -578,11 +710,17 @@ def _gen_fish() -> str:
     lines.append(
         f"complete -c onomedit -n '__fish_seen_subcommand_from rename' -s r -d '{tr(_FLAG_TIPS['-r'])}'"
     )
-    lines.extend(_fish_sub("restore", ["--all", "--partial", "--yes"], {}))
+    lines.extend(_fish_sub("restore", ["--all", "--partial", "--yes", "--debug"], {}))
     lines.append(f"complete -c onomedit -f -n '__fish_seen_subcommand_from history; and not __fish_seen_subcommand_from clear; and __fish_is_nth_token 2' -a 'clear' -d '{tr('清空历史')}'")
     lines.append(f"complete -c onomedit -f -n '__fish_seen_subcommand_from history; and not __fish_seen_subcommand_from clear' -l all -d '{tr('查看全部历史')}'")
     lines.append(f"complete -c onomedit -f -n '__fish_seen_subcommand_from history; and __fish_seen_subcommand_from clear' -l yes -d '{tr('跳过清空确认')}'")
+    lines.append(
+        f"complete -c onomedit -f -n '__fish_seen_subcommand_from history completion help gui version' -l debug -d '{debug_tip}'"
+    )
     lines.extend(_fish_sub("config", [], {}))
+    lines.append(
+        f"complete -c onomedit -f -n '__fish_seen_subcommand_from config; and not __fish_seen_subcommand_from set-editor' -l debug -d '{debug_tip}'"
+    )
     lines.append(
         "complete -c onomedit -f -n '__fish_seen_subcommand_from config; and __fish_is_nth_token 2' -a 'set set-editor reset'"
     )
@@ -648,6 +786,7 @@ def _ps_value_block(flag: str) -> str:
 def _gen_psc() -> str:
     """PSCompletions 自定义补全器：候选带中文 tip，注册为 -CommandName 普通补全。"""
     words = _sub_list()
+    debug_tip = tr(_FLAG_TIPS["--debug"])
     subs = "\n".join(_ps_item(s, tr(_SUB_TIPS[s])) for s in SUBCOMMANDS)
     rename_opts = "\n".join(
         _ps_item(f, _flag_tip(f))
@@ -656,6 +795,7 @@ def _gen_psc() -> str:
     history_clear_opts = (
         _ps_item("clear", tr("清空历史")),
         _ps_item("--all", tr("查看全部历史")),
+        _ps_item("--debug", debug_tip),
     )
     value = "\n".join(_ps_value_block(f) for f in _VALUE_TIPS)
     shells = "\n".join(
@@ -672,15 +812,12 @@ Register-ArgumentCompleter -CommandName onomedit, onomedit.exe, onomedit-cli, on
     # 已敲入的完成参数；不含正在补全的半截词，由 prevIdx 处理。
     $tokens = $commandAst.CommandElements | ForEach-Object {{ $_.Extent.Text }}
     $cmds = '{words}'.Split(' ')
-    # 仅当 $tokens[1] 完整命中已知子命令才视为子命令；否则视为第一级补全——
-    # CommandElements 会把正在补全的半截词也算作元素，直接取 $tokens[1] 会让
-    # 一级子命令补全失效。
-    $cmd = if ($tokens.Count -gt 1 -and $cmds -contains $tokens[1]) {{ $tokens[1] }} else {{ '' }}
 
     # 子命令候选（带 tip）
     $commands = @(
 {subs}
     )
+    $debugOpt = @(@{{ name='--debug'; tip='{debug_tip}' }})
 
     # 值型选项 -> 取值候选（带 tip）
     $valueMap = @{{
@@ -701,26 +838,49 @@ Register-ArgumentCompleter -CommandName onomedit, onomedit.exe, onomedit-cli, on
     }}
     $argIdx = $prevIdx + 1
     $last = if ($prevIdx -ge 0) {{ $tokens[$prevIdx] }} else {{ '' }}
-    if ($cmd -eq 'config' -and $tokens.Count -gt 2 -and $tokens[2] -eq 'set') {{
-        if ($argIdx -eq 4 -and $tokens.Count -gt 3 -and $tokens[3] -eq 'language') {{
-            @(
-                @{{ name='zh-CN'; tip='{tr("简体中文")}' }}
-                @{{ name='en-US'; tip='English' }}
-            ) | Where-Object {{ $_.name -like "$wordToComplete*" }} |
-                ForEach-Object {{ [System.Management.Automation.CompletionResult]::new($_.name, $_.name, 'ParameterValue', $_.tip) }}
+    $cmdIdx = 1
+    while ($cmdIdx -le $prevIdx -and $tokens[$cmdIdx] -eq '--debug') {{
+        $cmdIdx++
+    }}
+    $cmd = if ($cmdIdx -le $prevIdx -and $cmds -contains $tokens[$cmdIdx]) {{ $tokens[$cmdIdx] }} else {{ '' }}
+    $subArgIdx = $argIdx - $cmdIdx
+
+    if ($cmd -eq 'config') {{
+        $actIdx = $cmdIdx + 1
+        while ($actIdx -le $prevIdx -and $tokens[$actIdx] -eq '--debug') {{
+            $actIdx++
+        }}
+        if ($actIdx -le $prevIdx -and $tokens[$actIdx] -eq 'set') {{
+            if ($argIdx -eq ($actIdx + 2) -and $tokens.Count -gt ($actIdx + 1) -and $tokens[$actIdx + 1] -eq 'language') {{
+                @(
+                    @{{ name='zh-CN'; tip='{tr("简体中文")}' }}
+                    @{{ name='en-US'; tip='English' }}
+                ) | Where-Object {{ $_.name -like "$wordToComplete*" }} |
+                    ForEach-Object {{ [System.Management.Automation.CompletionResult]::new($_.name, $_.name, 'ParameterValue', $_.tip) }}
+                return
+            }}
+            if ($argIdx -eq ($actIdx + 1)) {{
+                if ($wordToComplete.StartsWith('-')) {{
+                    $debugOpt | Where-Object {{ $_.name -like "$wordToComplete*" }} |
+                        ForEach-Object {{ [System.Management.Automation.CompletionResult]::new($_.name, $_.name, 'ParameterValue', $_.tip) }}
+                    return
+                }}
+                $configKeys | ForEach-Object {{ [PSCustomObject]@{{ name=$_; tip=$_ }} }} |
+                    Where-Object {{ $_.name -like "$wordToComplete*" }} |
+                    ForEach-Object {{ [System.Management.Automation.CompletionResult]::new($_.name, $_.name, 'ParameterValue', $_.tip) }}
+                return
+            }}
+            if ($wordToComplete.StartsWith('-')) {{
+                $debugOpt | Where-Object {{ $_.name -like "$wordToComplete*" }} |
+                    ForEach-Object {{ [System.Management.Automation.CompletionResult]::new($_.name, $_.name, 'ParameterValue', $_.tip) }}
+            }}
             return
         }}
-        if ($argIdx -eq 3) {{
-            $configKeys | ForEach-Object {{ [PSCustomObject]@{{ name=$_; tip=$_ }} }} |
-                Where-Object {{ $_.name -like "$wordToComplete*" }} |
-                ForEach-Object {{ [System.Management.Automation.CompletionResult]::new($_.name, $_.name, 'ParameterValue', $_.tip) }}
-        }}
-        return
     }}
     if ($cmd -eq 'rename') {{
         $valueFlag = $last
         if (-not $valueMap.ContainsKey($valueFlag) -and -not $wordToComplete.StartsWith('-')) {{
-            for ($i = $prevIdx; $i -gt 1; $i--) {{
+            for ($i = $prevIdx; $i -gt $cmdIdx; $i--) {{
                 if ($tokens[$i].StartsWith('-')) {{
                     if ($tokens[$i] -eq '--exclude') {{ $valueFlag = '--exclude' }}
                     break
@@ -736,33 +896,63 @@ Register-ArgumentCompleter -CommandName onomedit, onomedit.exe, onomedit-cli, on
 
     $candidates = @()
     switch ($cmd) {{
-        ''           {{ $candidates = $commands }}
+        ''           {{ $candidates = $commands + $debugOpt }}
         'rename'     {{ $candidates = $renameOpts }}
-        'restore'    {{ $candidates = @(@{{ name='--all'; tip='恢复全部历史' }}, @{{ name='--partial'; tip='用编辑器筛选日志行' }}, @{{ name='--yes'; tip='跳过恢复确认' }}) }}
+        'restore'    {{ $candidates = @(@{{ name='--all'; tip='恢复全部历史' }}, @{{ name='--partial'; tip='用编辑器筛选日志行' }}, @{{ name='--yes'; tip='跳过恢复确认' }}, @{{ name='--debug'; tip='{debug_tip}' }}) }}
         'history'    {{
-            if ($tokens.Count -gt 2 -and $tokens[2] -eq 'clear') {{
-                $candidates = @(@{{ name='--yes'; tip='{tr("跳过清空确认")}' }})
-            }} elseif ($argIdx -eq 2) {{
+            $actIdx = $cmdIdx + 1
+            while ($actIdx -le $prevIdx -and $tokens[$actIdx] -eq '--debug') {{
+                $actIdx++
+            }}
+            if ($actIdx -le $prevIdx -and $tokens[$actIdx] -eq 'clear') {{
+                $candidates = @(@{{ name='--yes'; tip='{tr("跳过清空确认")}' }}, @{{ name='--debug'; tip='{debug_tip}' }})
+            }} elseif ($argIdx -eq $actIdx) {{
                 $candidates = @(
 {chr(10).join(history_clear_opts)}
                 )
+            }} elseif ($wordToComplete.StartsWith('-')) {{
+                $candidates = $debugOpt
             }}
         }}
         'config'     {{
-            if ($argIdx -eq 2) {{
-                $candidates = @(@{{ name='set'; tip='设置配置项' }}, @{{ name='set-editor'; tip='设置编辑器' }}, @{{ name='reset'; tip='重置默认配置' }})
+            $actIdx = $cmdIdx + 1
+            while ($actIdx -le $prevIdx -and $tokens[$actIdx] -eq '--debug') {{
+                $actIdx++
+            }}
+            if ($argIdx -eq $actIdx) {{
+                if ($wordToComplete.StartsWith('-')) {{
+                    $candidates = $debugOpt
+                }} else {{
+                    $candidates = @(@{{ name='set'; tip='设置配置项' }}, @{{ name='set-editor'; tip='设置编辑器' }}, @{{ name='reset'; tip='重置默认配置' }})
+                }}
+            }} elseif ($actIdx -le $prevIdx -and $tokens[$actIdx] -eq 'reset' -and $wordToComplete.StartsWith('-')) {{
+                $candidates = $debugOpt
             }}
         }}
         'completion' {{
-            if ($argIdx -eq 2) {{
+            if ($wordToComplete.StartsWith('-')) {{
+                $candidates = $debugOpt
+            }} elseif ($subArgIdx -eq 1) {{
                 $candidates = @(
 {shells}
                 )
             }}
         }}
         'help'       {{
-            if ($argIdx -eq 2) {{
+            if ($wordToComplete.StartsWith('-')) {{
+                $candidates = $debugOpt
+            }} elseif ($subArgIdx -eq 1) {{
                 $candidates = $commands
+            }}
+        }}
+        'gui'        {{
+            if ($wordToComplete.StartsWith('-')) {{
+                $candidates = $debugOpt
+            }}
+        }}
+        'version'    {{
+            if ($wordToComplete.StartsWith('-')) {{
+                $candidates = $debugOpt
             }}
         }}
         default      {{ $candidates = @() }}

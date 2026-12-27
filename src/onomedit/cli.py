@@ -13,7 +13,7 @@ import sys
 from collections import Counter
 
 from onomedit import __version__
-from onomedit.core import collection, completion, editor, tempfile_mgr
+from onomedit.core import collection, completion, debug_log, editor, tempfile_mgr
 from onomedit.core import config as config_mod
 from onomedit.core.logger import SEPARATOR, RenameLogger
 from onomedit.core.pipeline import PipelineError, RenamePipeline, restore
@@ -116,6 +116,17 @@ def _localize_choice_suffix(detail: str) -> str:
     return detail[:choice_list] + f"（{tr('可选')}: {choices}）"
 
 
+def _add_debug_argument(
+    parser: argparse.ArgumentParser, *, is_root: bool = False
+) -> None:
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        default=False if is_root else argparse.SUPPRESS,
+        help=tr("启用调试日志（CLI 输出到 stderr，并追加写入配置目录 debug.log）"),
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = _LocalizedArgumentParser(
         prog="onomedit",
@@ -137,6 +148,7 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=_LocalizedRawDescriptionHelpFormatter,
         add_help=False,
     )
+    _add_debug_argument(parser, is_root=True)
     sub = parser.add_subparsers(dest="command", metavar=tr("<子命令>"))
     sub.required = True
     _register_help_parser(sub)
@@ -151,6 +163,7 @@ def _register_help_parser(sub) -> None:
     p_help = sub.add_parser(
         "help", help=tr("显示帮助信息（可指定子命令）"), add_help=False
     )
+    _add_debug_argument(p_help)
     p_help.add_argument("topic", nargs="?", help=tr("子命令名（如 rename / restore）"))
     p_help.set_defaults(handler=_cmd_help)
 
@@ -168,6 +181,7 @@ def _register_config_parsers(sub) -> None:
         formatter_class=_LocalizedRawDescriptionHelpFormatter,
         add_help=False,
     )
+    _add_debug_argument(p_config)
     p_config.set_defaults(handler=_cmd_config)
     cfg_sub = p_config.add_subparsers(dest="config_command", metavar=tr("<操作>"))
 
@@ -184,6 +198,7 @@ def _register_config_parsers(sub) -> None:
         formatter_class=_LocalizedRawDescriptionHelpFormatter,
         add_help=False,
     )
+    _add_debug_argument(p_set)
     p_set.add_argument("key", help=tr("配置键，支持点路径（如 exclude.hidden）"))
     p_set.add_argument(
         "value", help=tr("值（按类型推断：true/false、数字、文本、JSON）")
@@ -214,6 +229,7 @@ def _register_config_parsers(sub) -> None:
         formatter_class=_LocalizedRawDescriptionHelpFormatter,
         add_help=False,
     )
+    _add_debug_argument(p_reset)
     p_reset.set_defaults(handler=_cmd_config_reset)
 
 
@@ -253,6 +269,7 @@ def _register_rename_parser(sub) -> None:
     p_rename.add_argument(
         "--help", action="help", help=choose("显示 rename 帮助", "Show rename help")
     )
+    _add_debug_argument(p_rename)
     p_rename.add_argument(
         "paths",
         nargs="*",
@@ -364,6 +381,7 @@ def _register_restore_history_parsers(sub) -> None:
         "--partial", action="store_true", help=tr("恢复部分（编辑器筛选日志行）")
     )
     p_restore.add_argument("--yes", action="store_true", help=tr("跳过恢复确认"))
+    _add_debug_argument(p_restore)
     p_restore.set_defaults(handler=_cmd_restore)
 
     p_history = sub.add_parser(
@@ -381,6 +399,7 @@ def _register_restore_history_parsers(sub) -> None:
         add_help=False,
     )
     p_history.add_argument("--all", action="store_true", help=tr("查看全部历史"))
+    _add_debug_argument(p_history)
     p_history.set_defaults(handler=_cmd_history)
     history_sub = p_history.add_subparsers(dest="history_action", metavar=tr("<操作>"))
     p_clear = history_sub.add_parser(
@@ -390,6 +409,7 @@ def _register_restore_history_parsers(sub) -> None:
         add_help=False,
     )
     p_clear.add_argument("--yes", action="store_true", help=tr("跳过清空确认"))
+    _add_debug_argument(p_clear)
     p_clear.set_defaults(handler=_cmd_history_clear)
 
 
@@ -402,6 +422,7 @@ def _register_utility_parsers(sub) -> None:
         formatter_class=_LocalizedRawDescriptionHelpFormatter,
         add_help=False,
     )
+    _add_debug_argument(p_gui)
     p_gui.set_defaults(handler=_cmd_gui)
 
     p_version = sub.add_parser(
@@ -412,6 +433,7 @@ def _register_utility_parsers(sub) -> None:
         formatter_class=_LocalizedRawDescriptionHelpFormatter,
         add_help=False,
     )
+    _add_debug_argument(p_version)
     p_version.set_defaults(handler=_cmd_version)
 
     p_comp = sub.add_parser(
@@ -427,6 +449,7 @@ def _register_utility_parsers(sub) -> None:
         formatter_class=_LocalizedRawDescriptionHelpFormatter,
         add_help=False,
     )
+    _add_debug_argument(p_comp)
     p_comp.add_argument(
         "shell",
         choices=completion.supported_shells(),
@@ -437,12 +460,16 @@ def _register_utility_parsers(sub) -> None:
 
 def _cmd_help(args) -> int:
     """显示帮助；可指定子命令（``onomedit help rename``）。"""
+    if debug_log.is_enabled():
+        debug_log.event("cli", f"help: topic={args.topic!r}")
     parser = build_parser()
     if args.topic:
         for action in parser._actions:
             if isinstance(action, argparse._SubParsersAction):
                 sub = action.choices.get(args.topic)
                 if sub is None:
+                    if debug_log.is_enabled():
+                        debug_log.warn("cli", f"help: unknown topic={args.topic!r}")
                     print(
                         tr(
                             "未知子命令: {topic}（可执行 onomedit help 查看全部）",
@@ -459,6 +486,8 @@ def _cmd_help(args) -> int:
 
 def _cmd_config(args) -> int:
     cfg = config_mod.load_config()
+    if debug_log.is_enabled():
+        debug_log.event("cli", f"config view: path={config_mod.config_path()}")
     print(json.dumps(config_mod.to_dict(cfg), ensure_ascii=False, indent=2))
     print("\n" + tr("配置文件: {path}", path=config_mod.config_path()))
     return 0
@@ -466,21 +495,31 @@ def _cmd_config(args) -> int:
 
 def _cmd_config_set(args) -> int:
     cfg = config_mod.load_config()
+    if debug_log.is_enabled():
+        debug_log.event("cli", f"config set: key={args.key!r}")
     try:
         desc = config_mod.set_value(cfg, args.key, args.value)
     except KeyError:
+        if debug_log.is_enabled():
+            debug_log.warn("cli", f"config set: unknown key={args.key!r}")
         print(tr("错误: 未知配置键 {key}", key=repr(args.key)), file=sys.stderr)
         return 1
     except ValueError as e:
+        if debug_log.is_enabled():
+            debug_log.warn("cli", f"config set: invalid value for key={args.key!r}: {e}")
         print(tr("错误: {error}", error=e), file=sys.stderr)
         return 1
     try:
         config_mod.save_config(cfg)
     except OSError as e:
+        if debug_log.is_enabled():
+            debug_log.warn("cli", f"config set: save failed: {e}")
         print(tr("错误: {error}", error=tr("保存配置失败: {error}", error=e)), file=sys.stderr)
         return 1
     if args.key == "language":
         set_language(cfg.language)
+    if debug_log.is_enabled():
+        debug_log.event("cli", f"config set ok: {desc}")
     print(desc)
     return 0
 
@@ -519,9 +558,13 @@ def _format_editor_command(parts: list[str]) -> str:
 def _cmd_set_editor(args) -> int:
     cfg = config_mod.load_config()
     cfg.editor = _format_editor_command(args.command)
+    if debug_log.is_enabled():
+        debug_log.event("cli", f"config set-editor: editor={cfg.editor!r}")
     try:
         config_mod.save_config(cfg)
     except OSError as e:
+        if debug_log.is_enabled():
+            debug_log.warn("cli", f"config set-editor: save failed: {e}")
         print(tr("错误: {error}", error=tr("保存配置失败: {error}", error=e)), file=sys.stderr)
         return 1
     print(tr("编辑器已设置为: {editor}", editor=cfg.editor))
@@ -530,9 +573,13 @@ def _cmd_set_editor(args) -> int:
 
 def _cmd_config_reset(args) -> int:
     cfg = config_mod.default_config()
+    if debug_log.is_enabled():
+        debug_log.event("cli", "config reset: restoring defaults")
     try:
         config_mod.save_config(cfg)
     except OSError as e:
+        if debug_log.is_enabled():
+            debug_log.warn("cli", f"config reset: save failed: {e}")
         print(tr("错误: {error}", error=tr("保存配置失败: {error}", error=e)), file=sys.stderr)
         return 1
     print(tr("配置已重置为默认值"))
@@ -591,12 +638,22 @@ def _apply_rename_overrides(cfg, args):
 
 
 def _rename_input(args):
-    if args.paths or sys.stdin.isatty():
+    if args.paths:
+        if debug_log.is_enabled():
+            debug_log.event("cli", f"rename input: source=args count={len(args.paths)}")
+        return args.paths, False
+    if sys.stdin.isatty():
+        if debug_log.is_enabled():
+            debug_log.event("cli", "rename input: source=clipboard")
         return args.paths, False
     paths = collection.read_stream_paths()
     if not paths:
+        if debug_log.is_enabled():
+            debug_log.warn("cli", "rename input: source=pipe count=0 (empty)")
         print(tr("错误: 管道未提供任何路径"), file=sys.stderr)
         return None, True
+    if debug_log.is_enabled():
+        debug_log.event("cli", f"rename input: source=pipe count={len(paths)}")
     return paths, True
 
 
@@ -625,7 +682,18 @@ def _print_rename_result(result) -> int:
 def _cmd_rename(args) -> int:
     cfg = config_mod.load_config()
     _apply_rename_overrides(cfg, args)
+    if debug_log.is_enabled():
+        debug_log.event(
+            "cli",
+            f"rename start: dry_run={args.dry_run} no_editor={args.no_editor} "
+            f"no_gitignore={args.no_gitignore} path_type={cfg.path_type!r} "
+            f"absolute={args.absolute} recursive={args.recursive} "
+            f"expand_subdirs={cfg.expand_subdirs} depth={cfg.subdirs_depth} "
+            f"sort_by={cfg.sort_by!r} reverse={cfg.sort_reverse}",
+        )
     if args.absolute and cfg.path_type != config_mod.PATH_TYPE_FULL:
+        if debug_log.is_enabled():
+            debug_log.warn("cli", f"rename rejected: --absolute with path_type={cfg.path_type!r}")
         print(
             tr("错误: {error}", error=tr("--absolute 仅适用于 full 路径类型")),
             file=sys.stderr,
@@ -634,6 +702,8 @@ def _cmd_rename(args) -> int:
     try:
         config_mod.validate_config(cfg)
     except ValueError as e:
+        if debug_log.is_enabled():
+            debug_log.warn("cli", f"rename config validation failed: {e}")
         print(tr("错误: {error}", error=e), file=sys.stderr)
         return 2
     pipeline = RenamePipeline(
@@ -651,24 +721,37 @@ def _cmd_rename(args) -> int:
     try:
         outcome = pipeline.run_editor_mode(raw_paths, dry_run=args.dry_run)
     except PipelineError as e:
+        if debug_log.is_enabled():
+            debug_log.warn("cli", f"rename failed (PipelineError): {e}")
         print(tr("错误: {error}", error=e), file=sys.stderr)
         if from_pipe:
             # 管道路径解析失败：补一道管场景特有的可操作提示（按平台给出语法）
             print(_pipe_hint(), file=sys.stderr)
         return 1
     except tempfile_mgr.LineCountError as e:
+        if debug_log.is_enabled():
+            debug_log.warn("cli", f"rename failed (LineCountError): {e}")
         print(tr("错误: {error}", error=e), file=sys.stderr)
         return 1
     except editor.EditorError as e:
+        if debug_log.is_enabled():
+            debug_log.warn("cli", f"rename failed (EditorError): {e}")
         print(tr("错误: {error}", error=e), file=sys.stderr)
         return 1
 
     if getattr(outcome, "template_detected", False):
         if outcome.dry_run or outcome.result.total == 0:
+            if debug_log.is_enabled():
+                debug_log.event(
+                    "cli",
+                    f"rename template finished without execution: dry_run={outcome.dry_run} total={outcome.result.total}",
+                )
             return 0
         return _print_rename_result(outcome.result)
 
     if outcome.dry_run:
+        if debug_log.is_enabled():
+            debug_log.event("cli", f"rename dry-run preview: pairs={len(outcome.pairs)}")
         if outcome.preview is not None:
             for row in outcome.preview:
                 extra = ""
@@ -697,9 +780,19 @@ def _confirm_template_plan(outcome, dry_run: bool, from_pipe: bool) -> bool:
             print(f"  → {actual}")
         print(f"  [{status}]")
     if dry_run:
+        if debug_log.is_enabled():
+            debug_log.event(
+                "cli",
+                f"template confirm: dry_run=True items={len(plan.execution_pairs)} confirmed=False",
+            )
         print(tr("（dry-run 预览，共 {count} 项，未执行）", count=len(plan.execution_pairs)))
         return False
     if from_pipe or not sys.stdin.isatty():
+        if debug_log.is_enabled():
+            debug_log.warn(
+                "cli",
+                f"template confirm: rejected (from_pipe={from_pipe} isatty={sys.stdin.isatty()})",
+            )
         raise PipelineError(tr("模板执行需要交互终端确认；请使用 --dry-run 预览"))
     print(tr("执行此计划？[y/N] "), end="", flush=True)
     try:
@@ -708,7 +801,13 @@ def _confirm_template_plan(outcome, dry_run: bool, from_pipe: bool) -> bool:
         response = ""
     except OSError as exc:
         raise PipelineError(str(exc)) from exc
-    if response.strip().lower() in {"y", "yes"}:
+    confirmed = response.strip().lower() in {"y", "yes"}
+    if debug_log.is_enabled():
+        debug_log.event(
+            "cli",
+            f"template confirm: items={len(plan.execution_pairs)} confirmed={confirmed}",
+        )
+    if confirmed:
         return True
     print(tr("已取消重命名"))
     return False
@@ -717,21 +816,35 @@ def _confirm_template_plan(outcome, dry_run: bool, from_pipe: bool) -> bool:
 def _cmd_restore(args) -> int:
     cfg = config_mod.load_config()
     log = RenameLogger(config_mod.log_dir())
+    all_history = args.all and not args.partial
+    if debug_log.is_enabled():
+        debug_log.event(
+            "cli",
+            f"restore start: all={args.all} partial={args.partial} yes={args.yes}",
+        )
     try:
-        snapshot = log.restore_snapshot(all_history=args.all and not args.partial)
+        snapshot = log.restore_snapshot(all_history=all_history)
     except (OSError, ValueError) as e:
+        if debug_log.is_enabled():
+            debug_log.warn("cli", f"restore snapshot failed: {e}")
         print(tr("错误: {error}", error=e), file=sys.stderr)
         print(tr("恢复已中止，文件移动数: 0"), file=sys.stderr)
         return 1
     if not snapshot.entries:
+        if debug_log.is_enabled():
+            debug_log.event("cli", "restore: no entries to restore")
         print(tr("没有可恢复的记录"))
         return 0
+    if debug_log.is_enabled():
+        debug_log.event("cli", f"restore snapshot: entries={len(snapshot.entries)}")
     if args.partial:
         return _restore_partial(log, cfg, snapshot)
     if not args.yes:
         status = _confirm_restore(snapshot)
         if status is not None:
             return status
+    elif debug_log.is_enabled():
+        debug_log.event("cli", "restore confirm: skipped via --yes")
     return _restore_and_report(log, snapshot=snapshot)
 
 
@@ -739,6 +852,8 @@ def _restore_partial(log: RenameLogger, cfg: config_mod.Config, snapshot) -> int
     try:
         config_mod.validate_config_value("editor_timeout", cfg.editor_timeout)
     except ValueError as e:
+        if debug_log.is_enabled():
+            debug_log.warn("cli", f"restore partial: invalid editor_timeout: {e}")
         print(tr("错误: {error}", error=e), file=sys.stderr)
         return 1
     lines = [f"{old}{SEPARATOR}{new}" for old, new in snapshot.pairs]
@@ -752,7 +867,11 @@ def _restore_partial(log: RenameLogger, cfg: config_mod.Config, snapshot) -> int
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             for line in lines:
                 f.write(line + "\n")
+        if debug_log.is_enabled():
+            debug_log.event("cli", f"restore partial: temp={path} lines={len(lines)}")
         if not cfg.editor.strip():
+            if debug_log.is_enabled():
+                debug_log.warn("cli", "restore partial: editor not configured")
             print(
                 tr("未配置编辑器，无法进行部分恢复（先 config set-editor）"),
                 file=sys.stderr,
@@ -769,6 +888,8 @@ def _restore_partial(log: RenameLogger, cfg: config_mod.Config, snapshot) -> int
                 timeout=cfg.editor_timeout,
             )
         except editor.EditorTimeoutError as e:
+            if debug_log.is_enabled():
+                debug_log.warn("cli", f"restore partial: editor timeout: {e}")
             print(tr("错误: {error}", error=e), file=sys.stderr)
             return 1
         try:
@@ -781,8 +902,15 @@ def _restore_partial(log: RenameLogger, cfg: config_mod.Config, snapshot) -> int
                     )
                 available[line] -= 1
         except (OSError, UnicodeDecodeError, ValueError) as e:
+            if debug_log.is_enabled():
+                debug_log.warn("cli", f"restore partial: filter validation failed: {e}")
             print(tr("错误: {error}", error=e), file=sys.stderr)
             return 1
+        if debug_log.is_enabled():
+            debug_log.event(
+                "cli",
+                f"restore partial: kept={len(kept)} of total={len(lines)}",
+            )
     finally:
         try:
             os.unlink(path)
@@ -799,9 +927,17 @@ def _confirm_restore(snapshot) -> int | None:
     except EOFError:
         response = ""
     except OSError as e:
+        if debug_log.is_enabled():
+            debug_log.warn("cli", f"restore confirm read failed: {e}")
         print(tr("错误: {error}", error=e), file=sys.stderr)
         return 1
-    if response.strip().lower() not in {"y", "yes"}:
+    confirmed = response.strip().lower() in {"y", "yes"}
+    if debug_log.is_enabled():
+        debug_log.event(
+            "cli",
+            f"restore confirm: entries={len(snapshot.entries)} confirmed={confirmed}",
+        )
+    if not confirmed:
         print(tr("已取消恢复"))
         return 0
     return None
@@ -811,6 +947,8 @@ def _restore_and_report(log: RenameLogger, **options) -> int:
     try:
         result = restore(log, **options)
     except (PipelineError, OSError, ValueError) as e:
+        if debug_log.is_enabled():
+            debug_log.warn("cli", f"restore execution failed: {e}")
         print(tr("错误: {error}", error=e), file=sys.stderr)
         print(tr("恢复已中止，文件移动数: 0"), file=sys.stderr)
         return 1
@@ -824,6 +962,8 @@ def _restore_and_report(log: RenameLogger, **options) -> int:
 def _cmd_history(args) -> int:
     log = RenameLogger(config_mod.log_dir())
     pairs = log.read_history() if args.all else log.read_last()
+    if debug_log.is_enabled():
+        debug_log.event("cli", f"history: all={args.all} entries={len(pairs)}")
     if not pairs:
         print(tr("（空）"))
         return 0
@@ -840,16 +980,27 @@ def _cmd_history_clear(args) -> int:
         except EOFError:
             response = ""
         except OSError as exc:
+            if debug_log.is_enabled():
+                debug_log.warn("cli", f"history clear confirm read failed: {exc}")
             print(tr("错误: {error}", error=exc), file=sys.stderr)
             return 1
-        if response.strip().lower() not in {"y", "yes"}:
+        confirmed = response.strip().lower() in {"y", "yes"}
+        if debug_log.is_enabled():
+            debug_log.event("cli", f"history clear confirm: confirmed={confirmed}")
+        if not confirmed:
             print(tr("已取消清空历史"))
             return 0
+    elif debug_log.is_enabled():
+        debug_log.event("cli", "history clear confirm: skipped via --yes")
     try:
         RenameLogger(config_mod.log_dir()).clear_history()
     except OSError as exc:
+        if debug_log.is_enabled():
+            debug_log.warn("cli", f"history clear failed: {exc}")
         print(tr("错误: {error}", error=exc), file=sys.stderr)
         return 1
+    if debug_log.is_enabled():
+        debug_log.event("cli", "history clear: done")
     print(tr("历史记录已清空"))
     return 0
 
@@ -858,6 +1009,8 @@ def _cmd_gui(args) -> int:
     try:
         from onomedit.gui.app import main as gui_main
     except ImportError as e:
+        if debug_log.is_enabled():
+            debug_log.warn("cli", f"gui import failed: {e}")
         print(
             tr(
                 "错误: GUI 依赖 ttkbootstrap 未安装。请安装: uv pip install ttkbootstrap （{error}）",
@@ -866,11 +1019,15 @@ def _cmd_gui(args) -> int:
             file=sys.stderr,
         )
         return 1
-    gui_main()
-    return 0
+    if debug_log.is_enabled():
+        debug_log.event("cli", "launching gui via cli (from_cli=True)")
+    rc = gui_main(from_cli=True)
+    return rc if isinstance(rc, int) else 0
 
 
 def _cmd_version(args) -> int:
+    if debug_log.is_enabled():
+        debug_log.event("cli", f"version={__version__}")
     print(f"onomedit {__version__}")
     return 0
 
@@ -882,32 +1039,127 @@ def _cmd_completion(args) -> int:
     CRLF，破坏 bash/zsh 脚本解析。
     """
     data = completion.completion_for(args.shell).encode("utf-8")
+    if debug_log.is_enabled():
+        debug_log.event("cli", f"completion: shell={args.shell!r} bytes={len(data)}")
     sys.stdout.buffer.write(data)
     sys.stdout.buffer.flush()
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
-    _ensure_utf8()
-    set_language(config_mod.read_language())
-    args_list = list(sys.argv[1:] if argv is None else argv)
-    if not args_list:
-        # 无参数：默认启动 GUI，控制台提示 CLI 用法
-        print(tr("启动 Onomedit 图形界面…"))
-        print(
-            tr(
-                "提示: 输入 onomedit help 查看全部子命令与用法；也可直接使用 CLI（如 onomedit rename *.txt --dry-run）"
-            )
+def _detect_debug_flag(args_list: list[str]) -> bool:
+    """在 argparse 之前预扫描 ``--debug``。
+
+    遇到 ``--`` 或 ``config`` 的 ``set-editor`` 子操作即停止扫描，避免将
+    ``--`` 后的字面量文件名或编辑器命令参数误判为 Onomedit 调试开关。
+    """
+    subcommand: str | None = None
+    config_action: str | None = None
+    for token in args_list:
+        if token == "--":
+            break
+        if token == "--debug":
+            return True
+        if subcommand is None:
+            if not token.startswith("-"):
+                subcommand = token
+        elif subcommand == "config" and config_action is None:
+            if not token.startswith("-"):
+                config_action = token
+                if config_action == "set-editor":
+                    break
+    return False
+
+
+def _cli_binary_name() -> str:
+    argv0 = sys.argv[0] if sys.argv else ""
+    stem = os.path.splitext(os.path.basename(argv0))[0] if argv0 else ""
+    return stem if stem.lower().startswith("onomedit") else "onomedit"
+
+
+def _run_without_subcommand() -> int:
+    # 无参数（或仅 --debug）：默认启动 GUI，控制台提示 CLI 用法
+    print(tr("启动 Onomedit 图形界面…"))
+    print(
+        tr(
+            "提示: 输入 onomedit help 查看全部子命令与用法；也可直接使用 CLI（如 onomedit rename *.txt --dry-run）"
         )
-        return _cmd_gui(None)
+    )
+    return _cmd_gui(None)
+
+
+def _run_cli(args_list: list[str], *, no_subcommand: bool) -> int:
+    if no_subcommand:
+        if debug_log.is_enabled():
+            debug_log.event("cli", "dispatch: default gui (no subcommand)")
+        return _run_without_subcommand()
     parser = build_parser()
     args = parser.parse_args(args_list)
     handler = getattr(args, "handler", None)
     if handler is None:
         parser.print_help()
         return 0
+    if debug_log.is_enabled():
+        debug_log.event(
+            "cli",
+            f"dispatch: command={getattr(args, 'command', None)!r} handler={handler.__name__}",
+        )
     try:
         return handler(args) or 0
     except KeyboardInterrupt:
+        if debug_log.is_enabled():
+            debug_log.warn("cli", "interrupted by KeyboardInterrupt (exit_code=130)")
         print("\n" + tr("已取消"), file=sys.stderr)
         return 130
+
+
+def main(argv: list[str] | None = None) -> int:
+    _ensure_utf8()
+    args_list = list(sys.argv[1:] if argv is None else argv)
+    debug_enabled = _detect_debug_flag(args_list)
+    no_subcommand = not [arg for arg in args_list if arg != "--debug"]
+
+    if not debug_enabled:
+        set_language(config_mod.read_language())
+        return _run_cli(args_list, no_subcommand=no_subcommand)
+
+    first_cmd = next(
+        (tok for tok in args_list if tok != "--debug" and not tok.startswith("-")),
+        None,
+    )
+    mode = "gui" if (no_subcommand or first_cmd == "gui") else "cli"
+    with debug_log.debug_session(
+        console_stderr=True,
+        file_path=debug_log.default_debug_log_path(),
+        binary=_cli_binary_name(),
+        mode=mode,
+        args=args_list,
+    ) as session:
+        lang = config_mod.read_language()
+        set_language(lang)
+        if debug_log.is_enabled():
+            debug_log.event("cli", f"language={lang!r} mode={mode}")
+        try:
+            code = _run_cli(args_list, no_subcommand=no_subcommand)
+            session.exit_code = code
+            return code
+        except SystemExit as exc:
+            if exc.code is None:
+                session.exit_code = 0
+            elif isinstance(exc.code, int):
+                session.exit_code = exc.code
+            else:
+                session.exit_code = 1
+            if debug_log.is_enabled():
+                debug_log.event("cli", f"SystemExit code={session.exit_code}")
+            raise
+        except KeyboardInterrupt:
+            session.exit_code = 130
+            if debug_log.is_enabled():
+                debug_log.warn("cli", "interrupted by KeyboardInterrupt (exit_code=130)")
+            print("\n" + tr("已取消"), file=sys.stderr)
+            return 130
+        except BaseException as exc:
+            session.exit_code = 1
+            if debug_log.is_enabled():
+                debug_log.warn("cli", f"unhandled {type(exc).__name__}: {exc}")
+            raise

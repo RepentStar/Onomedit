@@ -7,7 +7,7 @@ import tkinter as tk
 from collections.abc import Callable
 from tkinter import messagebox, ttk
 
-from onomedit.core import collection
+from onomedit.core import collection, debug_log
 from onomedit.core import config as config_mod
 from onomedit.core.pathitem import PATH_TYPES
 from onomedit.i18n import LANGUAGE_NAMES, SUPPORTED_LANGUAGES, set_language, tr
@@ -42,6 +42,8 @@ class SettingsWindow(tk.Toplevel):
         self._build()
         self.transient(master)
         self.grab_set()
+        if debug_log.is_enabled():
+            debug_log.event("gui.settings", "SettingsWindow opened")
 
     def _build(self) -> None:
         pad = {"padx": 8, "pady": 4}
@@ -275,6 +277,8 @@ class SettingsWindow(tk.Toplevel):
         try:
             config_mod.validate_config(cfg)
         except ValueError as e:
+            if debug_log.is_enabled():
+                debug_log.warn("gui.settings", f"settings validation failed: {e}")
             messagebox.showerror(
                 tr("配置无效"), tr("错误: {error}", error=e), parent=self
             )
@@ -282,14 +286,26 @@ class SettingsWindow(tk.Toplevel):
         try:
             config_mod.save_config(cfg)
         except OSError as e:
+            if debug_log.is_enabled():
+                debug_log.warn("gui.settings", f"settings save failed: {e}")
             messagebox.showerror(tr("保存设置失败"), str(e), parent=self)
             return
+        if debug_log.is_enabled():
+            debug_log.event(
+                "gui.settings",
+                f"settings saved: language={cfg.language!r} path_type={cfg.path_type!r} "
+                f"sort_by={cfg.sort_by!r} expand_subdirs={cfg.expand_subdirs} "
+                f"subdirs_depth={cfg.subdirs_depth} apply_rules={cfg.apply_rules} "
+                f"skip_confirmation={cfg.skip_confirmation} exit_after={cfg.exit_after}",
+            )
         self.cfg = cfg
         self.destroy()
         if self._on_save is not None:
             self._on_save(cfg)
 
     def _reset(self) -> None:
+        if debug_log.is_enabled():
+            debug_log.event("gui.settings", "action: reset defaults in settings dialog")
         self.cfg = config_mod.default_config()
         config_mod.ensure_default_editor(self.cfg)
         for dotted, var in self._vars.items():

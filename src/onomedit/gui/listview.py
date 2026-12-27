@@ -9,6 +9,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from onomedit.core import config as config_mod
+from onomedit.core import debug_log
 from onomedit.core.logger import RenameLogger
 from onomedit.core.pipeline import (
     DuplicateTargetError,
@@ -68,6 +69,13 @@ class ListWindow(tk.Toplevel):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         # 默认全选
         self.tree.selection_set(self.tree.get_children())
+        if debug_log.is_enabled():
+            debug_log.event(
+                "gui.listview",
+                f"ListWindow opened: pairs={len(self.pairs)} "
+                f"template={bool(getattr(self.outcome, 'template_plan', None))} "
+                f"dry_run={self.dry_run}",
+            )
 
     def _build(self) -> None:
         # Template plans need extra context. Compact columns plus a horizontal
@@ -191,6 +199,11 @@ class ListWindow(tk.Toplevel):
 
         已执行过重命名时不再触发取消提示（结果提示已由 on_done 更新）。
         """
+        if debug_log.is_enabled():
+            debug_log.event(
+                "gui.listview",
+                f"action: close/cancel executed={self._executed}",
+            )
         if self.on_cancel and not self._executed:
             self.on_cancel()
         self.destroy()
@@ -216,22 +229,37 @@ class ListWindow(tk.Toplevel):
 
     def _execute(self) -> None:
         if getattr(self, "dry_run", False):
+            if debug_log.is_enabled():
+                debug_log.event("gui.listview", "action: execute ignored in dry_run")
             self._status.configure(
                 text=tr("预览共 {count} 项（未执行）", count=len(self.pairs))
             )
             return
         indexes = self._selected()
         if not indexes:
+            if debug_log.is_enabled():
+                debug_log.event("gui.listview", "action: execute ignored (selected=0)")
             self._status.configure(text=tr("未勾选任何项目"))
             return
         pipeline = getattr(self, "pipeline", None)
         outcome = getattr(self, "outcome", None)
+        if debug_log.is_enabled():
+            debug_log.event(
+                "gui.listview",
+                f"action: confirm execute selected={len(indexes)} total={len(self.pairs)} "
+                f"template={pipeline is not None and outcome is not None}",
+            )
         if pipeline is not None and outcome is not None:
             try:
                 result = pipeline.execute_plan(
                     outcome, confirmed=True, selected_indexes=indexes
                 )
             except (DuplicateTargetError, PipelineError, OSError, ValueError) as e:
+                if debug_log.is_enabled():
+                    debug_log.warn(
+                        "gui.listview",
+                        f"template execute failed ({type(e).__name__}): {e}",
+                    )
                 self._status.configure(text=getattr(e, "summary", str(e)))
                 messagebox.showerror(tr("操作已中止"), str(e), parent=self)
                 return
@@ -243,11 +271,15 @@ class ListWindow(tk.Toplevel):
             log.begin_session()
             result = Renamer(log=log).run(pairs)
         except DuplicateTargetError as e:
+            if debug_log.is_enabled():
+                debug_log.warn("gui.listview", f"execute duplicate targets: {e}")
             # 勾选的项目中出现目标重名 → 警告并中止，不执行
             self._status.configure(text=e.summary)
             messagebox.showwarning(tr("目标重名，已中止"), str(e), parent=self)
             return
         except (OSError, ValueError) as e:
+            if debug_log.is_enabled():
+                debug_log.warn("gui.listview", f"execute log init failed: {e}")
             summary = (
                 tr("无法初始化恢复日志: {error}", error=e) + "\n" + tr("操作已中止")
             )
@@ -258,6 +290,12 @@ class ListWindow(tk.Toplevel):
 
     def _finish_execution(self, result) -> None:
         self._executed = True
+        if debug_log.is_enabled():
+            debug_log.event(
+                "gui.listview",
+                f"execute done: success={len(result.success)} failed={len(result.failed)} "
+                f"skipped={len(result.skipped)} log_errors={len(result.log_errors)}",
+            )
         text = tr(
             "完成: 成功 {success} / 失败 {failed} / 无变化 {skipped}",
             success=len(result.success),

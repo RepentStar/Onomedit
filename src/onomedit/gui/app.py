@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import copy
 import os
+import sys
 import threading
+import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from onomedit.core import collection
+from onomedit.core import collection, debug_log
 from onomedit.core import config as config_mod
 from onomedit.core.collection import display_base
 from onomedit.core.logger import RenameLogger
@@ -42,6 +44,15 @@ class MainWindow:
         self._pending_add_baseline: tuple[int, str, tuple[str, ...]] | None = None
         self._build()
         self._setup_dnd()
+        if debug_log.is_enabled():
+            debug_log.event(
+                "gui.app",
+                f"MainWindow initialized: language={self.cfg.language!r} "
+                f"path_type={self.cfg.path_type!r} expand_subdirs={self.cfg.expand_subdirs} "
+                f"subdirs_depth={self.cfg.subdirs_depth} "
+                f"skip_confirmation={self.cfg.skip_confirmation} "
+                f"exit_after={self.cfg.exit_after}",
+            )
 
     def _apply_window_icon(self, _event=None) -> None:
         self.root.iconphoto(True, self._icon_image)
@@ -97,19 +108,22 @@ class MainWindow:
         opts.pack(fill="x", pady=4)
         ttk.Label(opts, text=tr("路径类型:")).pack(side="left")
         self.path_type_var = tk.StringVar(value=self.cfg.path_type)
-        ttk.Combobox(
+        path_type_combo = ttk.Combobox(
             opts,
             textvariable=self.path_type_var,
             values=list(config_mod.PATH_TYPES),
             state="readonly",
             width=10,
-        ).pack(side="left", padx=4)
+        )
+        path_type_combo.pack(side="left", padx=4)
+        if hasattr(path_type_combo, "bind"):
+            path_type_combo.bind("<<ComboboxSelected>>", self._on_path_type_changed)
         self.subdirs_var = tk.BooleanVar(value=self.cfg.expand_subdirs)
         ttk.Checkbutton(
             opts,
             text=tr("展开子文件夹"),
             variable=self.subdirs_var,
-            command=self._refresh,
+            command=self._on_expand_changed,
         ).pack(side="left", padx=6)
         ttk.Label(opts, text=tr("层级:")).pack(side="left")
         self.depth_var = tk.StringVar(value=str(self.cfg.subdirs_depth))
@@ -119,7 +133,7 @@ class MainWindow:
             to=99,
             width=4,
             textvariable=self.depth_var,
-            command=self._refresh,
+            command=self._on_depth_changed,
         )
         self.depth_spin.pack(side="left")
 
@@ -153,16 +167,38 @@ class MainWindow:
             TkinterDnD.require(self.root)
             self.listbox.drop_target_register("DND_Files")
             self.listbox.dnd_bind("<<Drop>>", self._on_drop)
+            if debug_log.is_enabled():
+                debug_log.event("gui.dnd", "tkinterdnd2 initialized and bound to listbox")
         except Exception as e:  # noqa: BLE001 - 可选能力
+            if debug_log.is_enabled():
+                debug_log.warn("gui.dnd", f"tkinterdnd2 unavailable, fallback to buttons: {e}")
             self._status.configure(text=tr("就绪（拖拽不可用: {error}）", error=e))
+
+    def _on_path_type_changed(self, _event=None) -> None:
+        if debug_log.is_enabled():
+            debug_log.event("gui.app", f"action: path_type changed to {self.path_type_var.get()!r}")
+
+    def _on_expand_changed(self) -> None:
+        if debug_log.is_enabled():
+            debug_log.event("gui.app", f"action: expand_subdirs changed to {self.subdirs_var.get()}")
+        self._refresh()
+
+    def _on_depth_changed(self) -> None:
+        if debug_log.is_enabled():
+            debug_log.event("gui.app", f"action: depth changed to {self.depth_var.get()!r}")
+        self._refresh()
 
     def _pick_files(self) -> None:
         chosen = filedialog.askopenfilenames(parent=self.root, title=tr("选择文件"))
+        if debug_log.is_enabled():
+            debug_log.event("gui.app", f"action: pick_files count={len(chosen) if chosen else 0}")
         if chosen:
             self._add_paths(list(chosen))
 
     def _pick_dir(self) -> None:
         chosen = filedialog.askdirectory(parent=self.root, title=tr("选择文件夹"))
+        if debug_log.is_enabled():
+            debug_log.event("gui.app", f"action: pick_dir selected={bool(chosen)}")
         if chosen:
             self._add_paths([chosen])
 
@@ -171,13 +207,19 @@ class MainWindow:
 
         paths = clipboard.get_paths()
         if not paths:
+            if debug_log.is_enabled():
+                debug_log.event("gui.app", "action: from_clipboard count=0 (empty or unreadable)")
             self._pending_add_baseline = None
             self._status.configure(text=tr("剪贴板为空或不可读"))
             return
+        if debug_log.is_enabled():
+            debug_log.event("gui.app", f"action: from_clipboard count={len(paths)}")
         self._add_paths(paths)
 
     def _on_drop(self, event) -> None:
         files = self.root.tk.splitlist(event.data)
+        if debug_log.is_enabled():
+            debug_log.event("gui.dnd", f"action: drop count={len(files)}")
         if files:
             self._add_paths(list(files))
 
@@ -235,19 +277,36 @@ class MainWindow:
         else:
             baseline = ("shown", tuple(self._current_shown_paths()))
         existing = set(self.paths)
+        added_raw = 0
         for p in paths:
             if p and p not in existing and os.path.exists(p):
                 self.paths.append(p)
                 existing.add(p)
+                added_raw += 1
+        if debug_log.is_enabled():
+            debug_log.event(
+                "gui.app",
+                f"add_paths: incoming={len(paths)} added_raw={added_raw} total_raw={len(self.paths)}",
+            )
         self._refresh(add_baseline=baseline)
 
     def _on_close(self) -> None:
         if getattr(self, "_busy", False):
+            if debug_log.is_enabled():
+                debug_log.warn("gui.app", "action: close blocked while busy")
             self._status.configure(text=tr("操作进行中，请等待完成后再关闭窗口"))
             return
+        if debug_log.is_enabled():
+            debug_log.event("gui.app", "action: close window")
         self.root.destroy()
 
     def _clear(self) -> None:
+        if debug_log.is_enabled():
+            debug_log.event(
+                "gui.app",
+                f"action: clear paths={len(getattr(self, 'paths', ()))} "
+                f"shown={len(getattr(self, '_shown_paths', ()))}",
+            )
         self._refresh_gen = getattr(self, "_refresh_gen", 0) + 1
         self._refresh_in_flight = False
         self._pending_add_baseline = None
@@ -302,6 +361,8 @@ class MainWindow:
             depth = int(self.depth_var.get())
             config_mod.validate_config_value("subdirs_depth", depth)
         except ValueError:
+            if debug_log.is_enabled():
+                debug_log.warn("gui.refresh", f"invalid depth={self.depth_var.get()!r}")
             self._refresh_gen = getattr(self, "_refresh_gen", 0) + 1
             self._refresh_in_flight = False
             self._pending_add_baseline = None
@@ -332,8 +393,11 @@ class MainWindow:
             if add_baseline is not None:
                 before_shown = add_baseline[1] if add_baseline[0] == "shown" else ()
                 self._apply_added_status(before_shown)
+            if debug_log.is_enabled():
+                debug_log.event("gui.refresh", f"gen={gen} empty paths (sync)")
             return depth
         if not use_async:
+            t0 = time.monotonic() if debug_log.is_enabled() else 0.0
             self._refresh_in_flight = False
             items = self._collect_display_items(paths_snapshot, expand, depth)
             baseline_shown: tuple[str, ...] | list[str] | None = None
@@ -348,6 +412,13 @@ class MainWindow:
             self._apply_display_items(items, depth)
             if baseline_shown is not None:
                 self._apply_added_status(baseline_shown)
+            if debug_log.is_enabled():
+                debug_log.event(
+                    "gui.refresh",
+                    f"gen={gen} finish (sync): raw={len(paths_snapshot)} "
+                    f"shown={len(items)} expand={expand} depth={depth} "
+                    f"elapsed_ms={debug_log.elapsed_ms(t0)}",
+                )
             return depth
 
         self._listed_depth = None
@@ -360,8 +431,14 @@ class MainWindow:
             if add_baseline is not None and add_baseline[0] == "raw"
             else None
         )
+        if debug_log.is_enabled():
+            debug_log.event(
+                "gui.refresh",
+                f"gen={gen} start (async): raw={len(paths_snapshot)} expand={expand} depth={depth}",
+            )
 
         def worker() -> None:
+            t0 = time.monotonic() if debug_log.is_enabled() else 0.0
             items: list[PathItem] | None = None
             computed_baseline: list[str] | None = None
             error: Exception | None = None
@@ -376,10 +453,21 @@ class MainWindow:
                     computed_baseline = [it.full for it in baseline_items]
             except Exception as exc:  # noqa: BLE001 - 避免后台线程异常导致刷新状态永久卡死
                 error = exc
+                if debug_log.is_enabled():
+                    debug_log.warn(
+                        "gui.refresh",
+                        f"gen={gen} worker error ({type(exc).__name__}): {exc}",
+                    )
             finally:
+                elapsed = debug_log.elapsed_ms(t0) if debug_log.is_enabled() else 0
 
                 def finish() -> None:
                     if getattr(self, "_refresh_gen", 0) != gen:
+                        if debug_log.is_enabled():
+                            debug_log.event(
+                                "gui.refresh",
+                                f"gen={gen} discarded (current_gen={getattr(self, '_refresh_gen', 0)})",
+                            )
                         return
                     self._refresh_in_flight = False
                     if error is not None:
@@ -392,17 +480,26 @@ class MainWindow:
                     if items is not None:
                         self._apply_display_items(items, depth)
                         self._finish_add_status(gen, computed_baseline)
+                        if debug_log.is_enabled():
+                            debug_log.event(
+                                "gui.refresh",
+                                f"gen={gen} finish (async): shown={len(items)} elapsed_ms={elapsed}",
+                            )
 
                 try:
                     self._ui(finish)
                 except Exception:  # noqa: BLE001 - 窗口可能已销毁
                     pass
 
-        threading.Thread(target=worker, daemon=True).start()
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.name = "gui-refresh"
+        thread.start()
         return depth
 
     def _start(self, *, no_editor: bool = False, dry_run: bool = False) -> None:
         if self._busy:
+            if debug_log.is_enabled():
+                debug_log.event("gui.app", "action: start ignored while busy")
             return
         self._pending_add_baseline = None
         depth = self._refresh(force=False, async_mode=False)
@@ -411,6 +508,8 @@ class MainWindow:
             return
         paths = list(self.listbox.get(0, "end"))
         if not paths:
+            if debug_log.is_enabled():
+                debug_log.event("gui.app", "action: start ignored (no paths)")
             self._status.configure(text=tr("请先添加文件"))
             return
         cfg = config_mod.load_config()
@@ -420,9 +519,13 @@ class MainWindow:
         try:
             config_mod.validate_config(cfg)
         except ValueError as e:
+            if debug_log.is_enabled():
+                debug_log.warn("gui.app", f"start config validation failed: {e}")
             self._finish_with_error(e)
             return
         if no_editor and not cfg.apply_rules:
+            if debug_log.is_enabled():
+                debug_log.warn("gui.app", "action: direct-apply blocked because apply_rules=False")
             message = tr(
                 "当前已关闭“应用规则（模板与自动规则）”，无法直接应用规则；请在设置中开启后再试"
             )
@@ -434,11 +537,22 @@ class MainWindow:
         elif not dry_run:
             cfg.open_editor = True
 
+        action_name = "preview" if dry_run else ("direct-apply" if no_editor else "start")
+        if debug_log.is_enabled():
+            debug_log.event(
+                "gui.app",
+                f"action: {action_name} paths={len(paths)} path_type={cfg.path_type!r} "
+                f"depth={depth} open_editor={cfg.open_editor} dry_run={dry_run}",
+            )
+
         self._busy = True
         self._status.configure(text=tr("后台线程：准备文件并等待编辑器…"))
         self.root.configure(cursor="watch")
 
         def worker() -> None:
+            t0 = time.monotonic() if debug_log.is_enabled() else 0.0
+            if debug_log.is_enabled():
+                debug_log.event("gui.worker", f"worker start: action={action_name} paths={len(paths)}")
             try:
                 pipeline = RenamePipeline(
                     cfg,
@@ -452,6 +566,13 @@ class MainWindow:
                     conflicts = find_duplicate_targets(pairs)
                     if conflicts:
                         raise DuplicateTargetError(conflicts)
+                if debug_log.is_enabled():
+                    debug_log.event(
+                        "gui.worker",
+                        f"worker plan ok: pairs={len(pairs)} "
+                        f"template_detected={outcome.template_detected} "
+                        f"elapsed_ms={debug_log.elapsed_ms(t0)}",
+                    )
                 base = display_base(self.paths)
                 self._ui(
                     lambda: self._show_list(
@@ -464,13 +585,22 @@ class MainWindow:
                     )
                 )
             except Exception as e:  # noqa: BLE001 - 流程错误统一提示并恢复可操作
+                if debug_log.is_enabled():
+                    debug_log.warn(
+                        "gui.worker",
+                        f"worker error ({type(e).__name__}) after {debug_log.elapsed_ms(t0)}ms: {e}",
+                    )
                 # except 变量会在块结束时释放，须绑定到延迟回调的默认参数。
                 self._ui(lambda exc=e: self._finish_with_error(exc))
 
-        threading.Thread(target=worker, daemon=True).start()
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.name = "gui-worker"
+        thread.start()
 
     def _finish_with_error(self, exc: Exception) -> None:
         """后台线程出错后的统一收尾：恢复可操作状态并提示。"""
+        if debug_log.is_enabled():
+            debug_log.warn("gui.app", f"finish_with_error: {type(exc).__name__}: {exc}")
         self._busy = False
         self._pending_add_baseline = None
         self.root.configure(cursor="")
@@ -498,6 +628,12 @@ class MainWindow:
         self._busy = False
         self.root.configure(cursor="")
         template_batch = bool(outcome and outcome.template_detected)
+        if debug_log.is_enabled():
+            debug_log.event(
+                "gui.app",
+                f"show_list: pairs={len(pairs)} dry_run={dry_run} "
+                f"skip_confirmation={skip_confirmation} template_batch={template_batch}",
+            )
         if dry_run:
             self._status.configure(
                 text=tr("预览共 {count} 项（未执行）", count=len(pairs))
@@ -509,10 +645,14 @@ class MainWindow:
                 log.begin_session()
                 result = Renamer(log=log).run(pairs)
             except DuplicateTargetError as e:
+                if debug_log.is_enabled():
+                    debug_log.warn("gui.app", f"skip_confirmation duplicate targets: {e}")
                 # 防御性兜底：worker 已预检，此处再触发则警告并中止且不退出
                 self._warn_duplicate_targets(e)
                 return
             except (OSError, ValueError) as e:
+                if debug_log.is_enabled():
+                    debug_log.warn("gui.app", f"skip_confirmation log init failed: {e}")
                 summary = (
                     tr("无法初始化恢复日志: {error}", error=e) + "\n" + tr("操作已中止")
                 )
@@ -542,6 +682,12 @@ class MainWindow:
         self._maybe_exit_after()
 
     def _show_result(self, result) -> None:
+        if debug_log.is_enabled():
+            debug_log.event(
+                "gui.app",
+                f"rename done: success={len(result.success)} failed={len(result.failed)} "
+                f"skipped={len(result.skipped)} log_errors={len(result.log_errors)}",
+            )
         status = tr(
             "重命名完成: 成功 {success} / 失败 {failed} / 无变化 {skipped}",
             success=len(result.success),
@@ -555,16 +701,24 @@ class MainWindow:
     def _maybe_exit_after(self) -> None:
         """配置「完成后退出」开启时，短暂展示结果后关闭主窗口。"""
         if self.cfg.exit_after:
+            if debug_log.is_enabled():
+                debug_log.event("gui.app", "exit_after enabled: scheduling root.destroy in 600ms")
             self.root.after(600, self.root.destroy)
 
     def _restore_last(self) -> None:
         if getattr(self, "_busy", False):
+            if debug_log.is_enabled():
+                debug_log.event("gui.app", "action: restore_last ignored while busy")
             return
         self._pending_add_baseline = None
+        if debug_log.is_enabled():
+            debug_log.event("gui.app", "action: restore_last")
         log = RenameLogger(config_mod.log_dir())
         try:
             snapshot = log.restore_snapshot()
             if not snapshot.entries:
+                if debug_log.is_enabled():
+                    debug_log.event("gui.app", "restore_last: no entries")
                 self._status.configure(text=tr("没有可恢复的记录"))
                 return
             if not messagebox.askyesno(
@@ -575,13 +729,27 @@ class MainWindow:
                 ),
                 parent=self.root,
             ):
+                if debug_log.is_enabled():
+                    debug_log.event(
+                        "gui.app",
+                        f"restore_last: cancelled by user (entries={len(snapshot.entries)})",
+                    )
                 self._status.configure(text=tr("已取消恢复"))
                 return
+            if debug_log.is_enabled():
+                debug_log.event(
+                    "gui.app",
+                    f"restore_last: confirmed (entries={len(snapshot.entries)})",
+                )
             result = restore(log, snapshot=snapshot)
         except DuplicateTargetError as e:
+            if debug_log.is_enabled():
+                debug_log.warn("gui.app", f"restore_last duplicate targets: {e}")
             self._warn_duplicate_targets(e)
             return
         except (PipelineError, OSError, ValueError) as e:
+            if debug_log.is_enabled():
+                debug_log.warn("gui.app", f"restore_last failed ({type(e).__name__}): {e}")
             summary = (
                 tr("错误: {error}", error=e) + "\n" + tr("恢复已中止，文件移动数: 0")
             )
@@ -589,6 +757,13 @@ class MainWindow:
             messagebox.showerror(tr("恢复操作详情"), summary, parent=self.root)
             return
         summary, details = restore_report(result)
+        if debug_log.is_enabled():
+            debug_log.event(
+                "gui.app",
+                f"restore_last done: success={len(result.success)} failed={len(result.failed)} "
+                f"skipped={len(result.skipped)} log_errors={len(result.log_errors)} "
+                f"state_errors={len(result.state_errors)}",
+            )
         self._status.configure(text="\n".join([summary, *result.identity_warnings]))
         if result.failed or result.log_errors or result.state_errors:
             messagebox.showerror(
@@ -598,28 +773,48 @@ class MainWindow:
     def _clear_history(self) -> None:
         """Confirm and clear rename history and its restore state."""
         if getattr(self, "_busy", False):
+            if debug_log.is_enabled():
+                debug_log.event("gui.app", "action: clear_history ignored while busy")
             return
         self._pending_add_baseline = None
+        if debug_log.is_enabled():
+            debug_log.event("gui.app", "action: clear_history")
         if not messagebox.askyesno(
             tr("清除历史"),
             tr("确认清空历史记录及撤销数据？此操作无法撤销。"),
             parent=self.root,
         ):
+            if debug_log.is_enabled():
+                debug_log.event("gui.app", "clear_history: cancelled by user")
             self._status.configure(text=tr("已取消清空历史"))
             return
 
         try:
             RenameLogger(config_mod.log_dir()).clear_history()
         except OSError as exc:
+            if debug_log.is_enabled():
+                debug_log.warn("gui.app", f"clear_history failed: {exc}")
             self._status.configure(text=tr("出错: {error}", error=exc))
             messagebox.showerror(tr("清除历史失败"), str(exc), parent=self.root)
             return
+        if debug_log.is_enabled():
+            debug_log.event("gui.app", "clear_history: done")
         self._status.configure(text=tr("历史记录已清空"))
 
     def _open_settings(self) -> None:
+        if debug_log.is_enabled():
+            debug_log.event("gui.app", "action: open_settings")
         SettingsWindow(self.root, on_save=self._apply_settings)
 
     def _apply_settings(self, cfg: config_mod.Config) -> None:
+        if debug_log.is_enabled():
+            debug_log.event(
+                "gui.app",
+                f"apply_settings: language={cfg.language!r} path_type={cfg.path_type!r} "
+                f"expand_subdirs={cfg.expand_subdirs} subdirs_depth={cfg.subdirs_depth} "
+                f"apply_rules={cfg.apply_rules} skip_confirmation={cfg.skip_confirmation} "
+                f"exit_after={cfg.exit_after}",
+            )
         self.cfg = cfg
         self.path_type_var.set(cfg.path_type)
         self.subdirs_var.set(cfg.expand_subdirs)
@@ -631,14 +826,106 @@ class MainWindow:
         self.root.after(0, fn)
 
 
-def main() -> None:
-    """GUI 入口（供 CLI 的 gui 子命令调用）。"""
+def _parse_gui_args(argv: list[str]) -> tuple[bool, list[str]]:
+    debug = False
+    unknown: list[str] = []
+    for arg in argv:
+        if arg == "--debug":
+            debug = True
+        else:
+            unknown.append(arg)
+    return debug, unknown
+
+
+def _report_gui_arg_error(unknown: list[str]) -> None:
+    set_language(config_mod.read_language())
+    title = tr("参数错误")
+    message = tr(
+        "无法识别的参数: {args}\n仅支持 --debug 参数。",
+        args=" ".join(unknown),
+    )
+    shown = False
+    root: tk.Tk | None = None
+    try:
+        if getattr(messagebox.showerror, "__module__", "") == "tkinter.messagebox":
+            root = tk.Tk()
+            root.withdraw()
+            messagebox.showerror(title, message, parent=root)
+        else:
+            messagebox.showerror(title, message)
+        shown = True
+    except Exception:  # noqa: BLE001 - Tk 无法初始化时回退 stderr
+        shown = False
+    finally:
+        if root is not None:
+            try:
+                root.destroy()
+            except Exception:  # noqa: BLE001
+                pass
+    if not shown and sys.stderr is not None:
+        try:
+            print(f"{title}: {message}", file=sys.stderr)
+        except (OSError, ValueError):
+            pass
+
+
+def _run_gui_window() -> int:
     import ttkbootstrap as tb
 
+    if debug_log.is_enabled():
+        debug_log.event("gui.app", "creating ttkbootstrap Window (theme='flatly')")
     root = tb.Window(themename="flatly", iconphoto=None)
+    if debug_log.is_enabled():
+        debug_log.event("gui.app", "ttkbootstrap Window created")
     MainWindow(root)
+    if debug_log.is_enabled():
+        debug_log.event("gui.app", "entering root.mainloop()")
     root.mainloop()
+    if debug_log.is_enabled():
+        debug_log.event("gui.app", "root.mainloop() exited")
+    return 0
+
+
+def main(argv: list[str] | None = None, *, from_cli: bool = False) -> int:
+    """GUI 入口（支持 CLI ``gui`` 子命令和独立 ``onomedit-gui`` 调用）。"""
+    if from_cli:
+        return _run_gui_window()
+
+    args_list = list(argv) if argv is not None else []
+    debug_enabled, unknown = _parse_gui_args(args_list)
+    if unknown:
+        _report_gui_arg_error(unknown)
+        return 2
+
+    if not debug_enabled:
+        return _run_gui_window()
+
+    with debug_log.debug_session(
+        console_stderr=False,
+        file_path=debug_log.default_debug_log_path(),
+        binary="onomedit-gui",
+        mode="gui",
+        args=args_list,
+    ) as session:
+        try:
+            code = _run_gui_window()
+            session.exit_code = code
+            return code
+        except SystemExit as exc:
+            session.exit_code = (
+                exc.code
+                if isinstance(exc.code, int)
+                else (0 if exc.code is None else 1)
+            )
+            if debug_log.is_enabled():
+                debug_log.event("gui.app", f"SystemExit code={session.exit_code}")
+            raise
+        except BaseException as exc:
+            session.exit_code = 1
+            if debug_log.is_enabled():
+                debug_log.warn("gui.app", f"unhandled {type(exc).__name__}: {exc}")
+            raise
 
 
 if __name__ == "__main__":  # pragma: no cover
-    main()
+    raise SystemExit(main(sys.argv[1:]))

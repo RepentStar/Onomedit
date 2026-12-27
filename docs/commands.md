@@ -14,6 +14,22 @@
 | `version`                                                 | 显示版本                   |
 | `completion shell`                                        | 生成 shell 补全脚本        |
 
+## 全局选项：`--debug`
+
+可在子命令前或后传入 `--debug`，实时输出调试轨迹（默认关闭，不创建日志文件、零额外开销）：
+
+```powershell
+onomedit --debug rename "*.jpg" --dry-run
+onomedit rename "*.jpg" --dry-run --debug
+onomedit --debug                  # 完整版：以调试模式直接启动 GUI
+onomedit gui --debug              # 通过子命令以调试模式启动 GUI
+onomedit-gui.exe --debug          # 纯 GUI 版：仅写入 debug.log，不输出控制台
+```
+
+- **输出方式**：CLI 与 `onomedit.exe` 同时写入 `stderr` 并实时追加到配置目录下的 `debug.log`，保持 `stdout` 纯净（如 `onomedit completion pwsh --debug` 的输出仍可直接重定向为补全脚本）
+- **纯 GUI 版（`onomedit-gui.exe`）**：仅接受 `--debug`（可重复），只追加写入配置目录 `debug.log` 且不写控制台；传入其他参数会弹窗报错并返回退出码 `2`
+- **边界规则**：`--` 之后的参数始终作为字面量处理（如 `onomedit rename -- --debug` 把 `--debug` 视为文件名）；配置编辑器时请把 `--debug` 放在 `set-editor` 之前（`onomedit --debug config set-editor ...` 或 `onomedit config --debug set-editor ...`），`set-editor` 之后的参数保留给编辑器命令
+
 ## `help [topic]`
 
 项目使用 `help` 子命令。`topic` 可省略，或填写子命令名

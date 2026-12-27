@@ -63,23 +63,24 @@ def test_every_shell_completes_restore_yes(shell):
 def test_every_shell_completes_history_clear_in_the_right_context(shell):
     script = completion.completion_for(shell)
     if shell == "bash":
-        assert 'comps="clear --all"' in script and 'comps="--yes"' in script
-        assert 'if [ "${COMP_WORDS[2]}" = "clear" ]; then' in script
+        assert 'comps="clear --all --debug"' in script and 'comps="--yes --debug"' in script
+        assert 'elif [ "${COMP_WORDS[act_idx]}" = "clear" ]; then' in script
     elif shell == "zsh":
         assert "'clear:清空历史'" in script
         assert "if (( CURRENT == 3 )); then" in script
         assert "'--yes[跳过清空确认]'" in script
         assert "'--all[查看全部历史]'" in script
     elif shell == "pwsh":
-        assert "'history' {" in script and "$tokens[2] -eq 'clear'" in script
-        assert "$candidates = 'clear','--all'" in script and "$candidates = '--yes'" in script
+        assert "'history' {" in script and "$tokens[$actIdx] -eq 'clear'" in script
+        assert "$candidates = 'clear','--all','--debug'" in script
+        assert "$candidates = '--yes','--debug'" in script
     elif shell == "fish":
         assert "__fish_seen_subcommand_from history; and not __fish_seen_subcommand_from clear; and __fish_is_nth_token 2" in script
         assert "-a 'clear'" in script
         assert "__fish_seen_subcommand_from history; and __fish_seen_subcommand_from clear" in script
         assert "-l yes" in script
     else:
-        assert "'history'" in script and "$tokens[2] -eq 'clear'" in script
+        assert "'history'" in script and "$tokens[$actIdx] -eq 'clear'" in script
         assert "name='clear'" in script and "name='--yes'" in script
         assert "name='--all'" in script
 
@@ -234,8 +235,8 @@ def test_bash_config_completion_candidates_follow_token_position():
         (("onomedit", "config", "set", "path_type", "s"), ""),
         (("onomedit", "config", "set-editor", "s"), ""),
         (("onomedit", "history", "c"), "clear"),
-        (("onomedit", "history", "--"), "--all"),
-        (("onomedit", "history", "clear", "--"), "--yes"),
+        (("onomedit", "history", "--"), "--all --debug"),
+        (("onomedit", "history", "clear", "--"), "--yes --debug"),
     )
     script = completion.completion_for("bash")
     for tokens, expected in cases:
@@ -491,3 +492,130 @@ $results | ConvertTo-Json -Compress
         [],
     ]
     assert [row["candidates"] for row in rows] == expected
+
+
+@pytest.mark.parametrize("shell", completion.supported_shells())
+def test_every_shell_completes_debug_in_both_languages(shell):
+    from onomedit import i18n
+
+    previous = i18n.get_language()
+    try:
+        i18n.set_language("zh-CN")
+        zh_script = completion.completion_for(shell)
+        i18n.set_language("en-US")
+        en_script = completion.completion_for(shell)
+    finally:
+        i18n.set_language(previous)
+
+    for script in (zh_script, en_script):
+        assert "\r\n" not in script
+        assert ("-l debug" if shell == "fish" else "--debug") in script
+
+    assert not any("\u4e00" <= ch <= "\u9fff" for ch in en_script)
+    if shell in ("zsh", "fish", "psc"):
+        assert "启用调试日志" in zh_script
+        assert "Enable debug logging" in en_script
+        assert "启用调试日志" not in en_script
+    if shell == "zsh":
+        assert 'while (( CURRENT > 2 )) && [[ "$words[2]" == --debug ]]; do' in zh_script
+    if shell == "fish":
+        assert "not __fish_seen_subcommand_from set-editor" in zh_script
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash runtime is unavailable")
+def test_bash_leading_debug_and_subcommand_completion():
+    cases = (
+        (("onomedit", "--"), ["--debug"]),
+        (("onomedit", "--debug", "re"), ["rename", "restore"]),
+        (("onomedit", "--debug", "rename", "--de"), ["--debug", "--depth"]),
+        (("onomedit", "--debug", "rename", "--exclude", "h", "d"), ["d", "dir"]),
+        (("onomedit", "--debug", "config", "set", "path"), ["path_type"]),
+        (("onomedit", "--debug", "config", "set", "language", "e"), ["en-US"]),
+        (("onomedit", "config", "--debug", "set", "path"), ["path_type"]),
+        (("onomedit", "--debug", "history", "clear", "--"), ["--debug", "--yes"]),
+        (("onomedit", "--debug", "restore", "--d"), ["--debug"]),
+        (("onomedit", "--debug", "completion", ""), ["bash", "fish", "psc", "pwsh", "zsh"]),
+        (("onomedit", "completion", "bash", "--"), ["--debug"]),
+        (("onomedit", "config", "set-editor", "--"), []),
+        (("onomedit", "gui", "--"), ["--debug"]),
+        (("onomedit", "version", "--"), ["--debug"]),
+    )
+    script = completion.completion_for("bash")
+    for tokens, expected in cases:
+        words = " ".join(shlex.quote(token) for token in tokens)
+        cword = len(tokens) - 1
+        invocation = (
+            f"COMP_WORDS=({words}); COMP_CWORD={cword}; _onomedit; "
+            "printf '%s\\n' \"${COMPREPLY[@]}\""
+        )
+        result = subprocess.run(
+            _bash_command() + ["-c", script + "\n" + invocation],
+            check=True,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        assert sorted(result.stdout.split()) == expected
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="PowerShell runtime is unavailable")
+@pytest.mark.parametrize("shell", ["pwsh", "psc"])
+def test_pwsh_and_psc_leading_debug_and_subcommand_completion(shell):
+    cases = [
+        ("onomedit --", "--"),
+        ("onomedit --debug re", "re"),
+        ("onomedit --debug rename --de", "--de"),
+        ("onomedit --debug rename --exclude h d", "d"),
+        ("onomedit --debug config set path", "path"),
+        ("onomedit --debug config set language e", "e"),
+        ("onomedit config --debug set path", "path"),
+        ("onomedit --debug history clear --", "--"),
+        ("onomedit --debug restore --d", "--d"),
+        ("onomedit --debug completion ", ""),
+        ("onomedit completion bash --", "--"),
+        ("onomedit config set-editor --", "--"),
+        ("onomedit gui --", "--"),
+        ("onomedit version --", "--"),
+    ]
+    powershell_cases = ",".join(
+        f"@{{line='{line}'; word='{word}'}}" for line, word in cases
+    )
+    command = """
+function Register-ArgumentCompleter {
+    param([switch]$Native, [string[]]$CommandName, [scriptblock]$ScriptBlock)
+    $script:completer = $ScriptBlock
+}
+""" + completion.completion_for(shell) + f"""
+$results = foreach ($case in @({powershell_cases})) {{
+    $line = $case.line
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput($line, [ref]$null, [ref]$null)
+    $commandAst = $ast.Find({{ param($node) $node -is [System.Management.Automation.Language.CommandAst] }}, $true)
+    $matches = @(& $script:completer $case.word $commandAst $line.Length | ForEach-Object CompletionText)
+    [PSCustomObject]@{{ line = $line; candidates = @($matches) }}
+}}
+$results | ConvertTo-Json -Compress
+"""
+    result = subprocess.run(
+        [shutil.which("pwsh"), "-NoProfile", "-Command", command],
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+    )
+    rows = json.loads(result.stdout)
+    expected = [
+        ["--debug"],
+        ["rename", "restore"],
+        ["--debug", "--depth"],
+        ["d", "dir"],
+        ["path_type"],
+        ["en-US"],
+        ["path_type"],
+        ["--debug", "--yes"],
+        ["--debug"],
+        ["bash", "fish", "psc", "pwsh", "zsh"],
+        ["--debug"],
+        [],
+        ["--debug"],
+        ["--debug"],
+    ]
+    assert [sorted(row["candidates"]) for row in rows] == expected

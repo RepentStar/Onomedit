@@ -4,7 +4,9 @@
 运行时不会弹出控制台窗口。
 """
 
+import sys
+
 from onomedit.gui.app import main
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main(sys.argv[1:]))

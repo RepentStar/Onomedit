@@ -295,7 +295,7 @@ def launch_and_wait(
         debug_log.event(
             "editor",
             f"launch_and_wait started pid={proc.pid} exe={exe!r} via_shell={via_shell} "
-            f"strategy={strategy} timeout={timeout:g} temp={temp_path}",
+            f"strategy={strategy} timeout={timeout:g} temp={temp_path} sig={sig}",
         )
 
     # 后台线程把焦点转到编辑器主窗口（GUI 点击「开始」后的体验）

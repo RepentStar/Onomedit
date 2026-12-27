@@ -39,3 +39,26 @@ uv run onomedit gui
 ```
 
 只缺拖拽依赖时，仍可用按钮或剪贴板添加路径
+
+## 收集调试日志（`--debug`）
+
+遇到编辑器等待异常、文件过滤结果不符合预期、重命名或恢复失败等问题时，可在命令前或后加上 `--debug` 复现：
+
+```powershell
+# CLI：实时打印到 stderr 并追加写入配置目录 debug.log（stdout 保持纯净）
+onomedit rename "*.jpg" --dry-run --debug
+
+# 完整版 GUI（附带 stderr 与 debug.log）
+onomedit --debug
+
+# 纯 GUI 版（仅写入 debug.log，不弹控制台）
+onomedit-gui.exe --debug
+```
+
+调试日志默认写入配置目录中的 `debug.log`（Windows 下为 `%APPDATA%\Onomedit\debug.log`，macOS 下为 `~/Library/Application Support/Onomedit/debug.log`，Linux 下为 `${XDG_CONFIG_HOME:-~/.config}/Onomedit/debug.log`），每次会话以 `=== session start:` / `=== session end:` 标记并实时刷盘。Windows 下可在另一终端实时查看：
+
+```powershell
+Get-Content "$env:APPDATA\Onomedit\debug.log" -Wait
+```
+
+未传 `--debug` 时不会创建 `debug.log`。日志仅记录路径、计数与状态等诊断信息，不会记录剪贴板原始文本内容

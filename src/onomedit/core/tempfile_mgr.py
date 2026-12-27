@@ -120,13 +120,7 @@ def read_filtered_lines(path: str | os.PathLike, maximum_count: int) -> list[str
 def signature(path: str | os.PathLike) -> tuple[float, int]:
     """记录文件签名（修改时间 + 大小），用于检测编辑器是否保存过。"""
     st = os.stat(path)
-    sig = (st.st_mtime, st.st_size)
-    if debug_log.is_enabled():
-        debug_log.event(
-            "tempfile_mgr",
-            f"signature path={path} mtime={st.st_mtime} size={st.st_size}",
-        )
-    return sig
+    return (st.st_mtime, st.st_size)
 
 
 def changed(sig1: tuple[float, int], sig2: tuple[float, int]) -> bool:

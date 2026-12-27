@@ -110,7 +110,9 @@ def _open_debug_file(path: Path) -> TextIO:
     except BaseException:
         os.close(fd)
         raise
-    return os.fdopen(fd, "a", encoding="utf-8", newline="\n")
+    return os.fdopen(
+        fd, "a", encoding="utf-8", errors="backslashreplace", newline="\n"
+    )
 
 
 def _sanitize_single_line(text: str) -> str:

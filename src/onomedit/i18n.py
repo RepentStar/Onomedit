@@ -44,6 +44,10 @@ def choose(zh_cn: str, en_us: str) -> str:
 
 
 _EN_US = {
+    "启用调试日志（CLI 输出到 stderr，并追加写入配置目录 debug.log）": "Enable debug logging (writes to stderr in CLI and appends to debug.log in the config directory)",
+    "启用调试日志": "Enable debug logging",
+    "参数错误": "Invalid arguments",
+    "无法识别的参数: {args}\n仅支持 --debug 参数。": "Unrecognized arguments: {args}\nOnly --debug is supported.",
     # Shared
     "用法:": "usage:",
     "错误:": "error:",

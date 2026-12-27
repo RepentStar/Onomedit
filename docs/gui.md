@@ -7,6 +7,13 @@ onomedit gui
 
 # 双击完整版，或不带参数运行，也会打开 GUI
 onomedit
+
+# 以调试模式启动 GUI（输出到 stderr 并追加到配置目录 debug.log）
+onomedit --debug
+onomedit gui --debug
+
+# 纯 GUI 版仅写入配置目录 debug.log（不输出控制台；其他未知参数会报错退出）
+onomedit-gui.exe --debug
 ```
 
 ## 主窗口

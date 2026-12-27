@@ -34,6 +34,7 @@ Onomedit 把待改名称写进临时文件，每行一个。你可以用记事�
 | GUI            | 拖拽添加、预览确认、逐项勾选、恢复上次                                | `onomedit gui`                    |
 | 编辑器适配     | 自动探测编辑器，支持 `code -w`、多标签轮询、超时控制                  | `config set-editor code -w`       |
 | 配置 & 语言    | 查看 / 修改 / 重置配置，中英文切换，和 Rust 版设置互通                | `onomedit config`                 |
+| 调试日志       | `--debug` 实时追踪全流程并追加写入配置目录 `debug.log`                | `onomedit rename "*.jpg" --debug` |
 | Shell 补全     | bash / zsh / fish / pwsh / psc 补全脚本                               | `onomedit completion pwsh`        |
 | 三种发行版     | 完整版、纯 CLI、纯 GUI，按需下载                                      | 见[安装](#安装)                   |
 
