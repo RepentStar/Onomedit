@@ -43,10 +43,16 @@ class MainWindow:
         self._build()
         self._setup_dnd()
 
+    def _apply_window_icon(self, _event=None) -> None:
+        self.root.iconphoto(True, self._icon_image)
+
     def _build(self) -> None:
         self.root.title(tr("Onomedit - 批量重命名"))
         icon_path = Path(__file__).with_name("assets") / "onomedit.png"
-        self.root.iconphoto(True, tk.PhotoImage(master=self.root, file=str(icon_path)))
+        self._icon_image = tk.PhotoImage(master=self.root, file=str(icon_path))
+        self.root.iconphoto(True, self._icon_image)
+        if os.name == "nt" and hasattr(self.root, "bind"):
+            self.root.bind("<Map>", self._apply_window_icon)
         self.root.geometry("780x560")
         if hasattr(self.root, "protocol"):
             self.root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -629,7 +635,7 @@ def main() -> None:
     """GUI 入口（供 CLI 的 gui 子命令调用）。"""
     import ttkbootstrap as tb
 
-    root = tb.Window(themename="flatly")
+    root = tb.Window(themename="flatly", iconphoto=None)
     MainWindow(root)
     root.mainloop()
 

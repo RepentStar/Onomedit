@@ -31,7 +31,7 @@ def main() -> int:
     from onomedit.gui.listview import ListWindow
     from onomedit.gui.settings import SettingsWindow
 
-    root = tb.Window(themename="flatly")
+    root = tb.Window(themename="flatly", iconphoto=None)
     win = MainWindow(root)
     assert win.listbox is not None
     assert win.cfg.skip_confirmation is True  # 跳过重命名确认默认开启
