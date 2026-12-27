@@ -5,12 +5,13 @@ from __future__ import annotations
 import difflib
 import errno
 import os
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import cast
 
-from onomedit.core import collection, editor, pathitem, rules, tempfile_mgr
+from onomedit.core import collection, debug_log, editor, pathitem, rules, tempfile_mgr
 from onomedit.core import config as config_mod
 from onomedit.core.absolute_path import (
     AbsoluteItem,
@@ -244,9 +245,22 @@ class Renamer:
         entry_refs: list[EntryRef | None] | None = None,
         expected_identities: list[tuple[int, int, int, int] | None] | None = None,
     ) -> RenameResult:
+        enabled = debug_log.is_enabled()
+        t0 = time.monotonic() if enabled else 0.0
         conflicts = find_duplicate_targets(pairs)
         if conflicts:
+            if enabled:
+                debug_log.warn(
+                    "pipeline",
+                    f"Renamer.run duplicate_targets groups={len(conflicts)} "
+                    f"pairs={len(pairs)} restore_mode={self._restore_mode}",
+                )
             raise DuplicateTargetError(conflicts)
+        if enabled:
+            debug_log.event(
+                "pipeline",
+                f"Renamer.run start pairs={len(pairs)} restore_mode={self._restore_mode}",
+            )
         refs = entry_refs if entry_refs is not None else [None] * len(pairs)
         if len(refs) != len(pairs):
             raise ValueError("entry reference count mismatch")
@@ -273,6 +287,8 @@ class Renamer:
             self._reserved.add(new_key)
             if item.old == item.new and not self._restore_mode:
                 self.result.skipped.append(item.old)
+                if enabled:
+                    debug_log.event("pipeline", f"Renamer skip unchanged path={item.old}")
                 continue
             if item.old != item.new:
                 self._pending[old_key] = item
@@ -290,11 +306,30 @@ class Renamer:
                     self._check_identity(tmp, item.expected)
                 target = self._place_available(tmp, item.new, is_dir=item.is_dir)
                 self.result.success.append((item.old, target))
+                if enabled:
+                    debug_log.event(
+                        "pipeline",
+                        f"Renamer phase2_move ok tmp={tmp} orig={item.old} -> actual={target}",
+                    )
                 self._log_record(item.old, target, item.ref)
             except OSError as e:
                 message = self._rollback_temp_after_failure(tmp, item, e)
                 self.result.failed.append((item.old, item.new, message))
+                if enabled:
+                    debug_log.warn(
+                        "pipeline",
+                        f"Renamer phase2_move fail tmp={tmp} orig={item.old} -> target={item.new} error={message}",
+                    )
                 self._log_error(f"{item.old} -> {item.new}: {message}")
+        if enabled:
+            debug_log.event(
+                "pipeline",
+                f"Renamer.run done restore_mode={self._restore_mode} "
+                f"total={self.result.total} success={len(self.result.success)} "
+                f"failed={len(self.result.failed)} skipped={len(self.result.skipped)} "
+                f"log_errors={len(self.result.log_errors)} state_errors={len(self.result.state_errors)} "
+                f"elapsed_ms={debug_log.elapsed_ms(t0)}",
+            )
         return self.result
 
     def _check_identity(
@@ -302,7 +337,18 @@ class Renamer:
     ) -> Identity:
         current = entry_identity(path)
         if current is None or (expected is not None and current != expected):
+            if debug_log.is_enabled():
+                debug_log.warn(
+                    "pipeline",
+                    f"identity_mismatch path={path} expected={expected} actual={current}",
+                )
             raise OSError(tr("恢复源目录项已变化，已跳过: {path}", path=path))
+        if debug_log.is_enabled() and self._restore_mode:
+            status = "legacy_no_identity" if expected is None else "matched"
+            debug_log.event(
+                "pipeline",
+                f"restore_identity status={status} path={path}",
+            )
         return current
 
     def _do(self, item: _WorkItem) -> None:
@@ -312,6 +358,8 @@ class Renamer:
             if self._pending.get(old_key) is item:
                 self._pending.pop(old_key, None)
             self.result.skipped.append(old)
+            if debug_log.is_enabled():
+                debug_log.event("pipeline", f"Renamer skip unchanged path={old}")
             return
         staged_occupant: tuple[str, _WorkItem] | None = None
         try:
@@ -336,6 +384,8 @@ class Renamer:
                 if self._pending.get(old_key) is item:
                     self._pending.pop(old_key, None)
                 self.result.skipped.append(old)
+                if debug_log.is_enabled():
+                    debug_log.event("pipeline", f"Renamer skip same_entry path={old}")
                 self._log_record(old, new, item.ref)
                 return
             if case_identity is not None:
@@ -347,6 +397,12 @@ class Renamer:
             if self._pending.get(old_key) is item:
                 self._pending.pop(old_key, None)
             self.result.success.append((old, actual))
+            if debug_log.is_enabled():
+                debug_log.event(
+                    "pipeline",
+                    f"Renamer move ok old={old} -> actual={actual}"
+                    + (f" requested={new}" if actual != new else ""),
+                )
             self._log_record(old, actual, item.ref)
         except OSError as e:
             if staged_occupant is not None:
@@ -354,6 +410,10 @@ class Renamer:
             if self._pending.get(old_key) is item:
                 self._pending.pop(old_key, None)
             self.result.failed.append((old, new, str(e)))
+            if debug_log.is_enabled():
+                debug_log.warn(
+                    "pipeline", f"Renamer move fail old={old} -> new={new} error={e}"
+                )
             self._log_error(f"{old} -> {new}: {e}")
 
     def _stage_occupant(self, item: _WorkItem) -> tuple[str, _WorkItem] | None:
@@ -416,6 +476,8 @@ class Renamer:
             except FileExistsError:
                 continue
             else:
+                if debug_log.is_enabled():
+                    debug_log.event("pipeline", f"Renamer stage temp {path} -> {candidate}")
                 return candidate
 
     def _move_case_only(self, old: str, new: str, identity: Identity) -> None:
@@ -471,6 +533,11 @@ class Renamer:
                 pathitem.rename_no_replace_ensure_parent(old, candidate)
                 if reserved is not None:
                     reserved.add(collection.path_key(candidate))
+                if number > 0 and debug_log.is_enabled():
+                    debug_log.event(
+                        "pipeline",
+                        f"Renamer conflict_auto_number requested={target} -> actual={candidate} number={number}",
+                    )
                 return candidate
             except OSError as exc:
                 if exc.errno not in (errno.EEXIST, errno.ENOTEMPTY):
@@ -516,18 +583,33 @@ def restore(
     snapshot: RestoreSnapshot | None = None,
 ) -> RenameResult:
     """按撤销会话反向执行，成功及确认无变化的项目按稳定 ID 消费。"""
+    enabled = debug_log.is_enabled()
+    t0 = time.monotonic() if enabled else 0.0
     if partial_lines is not None:
         all_history = False
     with logger.operation_lock():
+        provided_snapshot = snapshot is not None
         if snapshot is None:
             snapshot = logger._restore_snapshot(all_history)
         else:
             logger._verify_restore_snapshot(snapshot)
+        if enabled:
+            debug_log.event(
+                "pipeline",
+                f"restore snapshot groups={len(snapshot.groups)} entries={len(snapshot.entries)} "
+                f"all_history={all_history} verified_snapshot={provided_snapshot} "
+                f"partial_lines={len(partial_lines) if partial_lines is not None else 'none'}",
+            )
         selected_ids = None
         if partial_lines is not None:
             if snapshot.all_history:
                 raise ValueError(tr("部分恢复只能处理当前撤销会话"))
             indexes = partial_indexes(snapshot.pairs, partial_lines)
+            if enabled:
+                debug_log.event(
+                    "pipeline",
+                    f"restore partial selected={len(indexes)} of={len(snapshot.pairs)}",
+                )
             if not indexes:
                 return RenameResult()
             selected_ids = {snapshot.groups[0].entries[index].id for index in indexes}
@@ -540,6 +622,11 @@ def restore(
             entries.reverse()
             legacy = sum(entry.identity is None for entry in entries)
             if legacy:
+                if enabled:
+                    debug_log.warn(
+                        "pipeline",
+                        f"restore session={group.session_id} legacy_entries={legacy} total={len(entries)}",
+                    )
                 result.identity_warnings.append(
                     tr("{count} 条旧日志没有文件身份记录，已按路径恢复", count=legacy)
                 )
@@ -558,6 +645,14 @@ def restore(
             result.state_errors.extend(current.state_errors)
             if current.failed or current.log_errors or current.state_errors:
                 break
+        if enabled:
+            debug_log.event(
+                "pipeline",
+                f"restore done total={result.total} success={len(result.success)} "
+                f"failed={len(result.failed)} skipped={len(result.skipped)} "
+                f"warnings={len(result.identity_warnings)} log_errors={len(result.log_errors)} "
+                f"state_errors={len(result.state_errors)} elapsed_ms={debug_log.elapsed_ms(t0)}",
+            )
         return result
 
 
@@ -749,12 +844,21 @@ class RenamePipeline:
         self, items: list[PathItem], new_fulls: list[str]
     ) -> list[tuple[str, str]]:
         """Apply automatic rules, compile edited rows, and build target pairs."""
+        enabled = debug_log.is_enabled()
+        t0 = time.monotonic() if enabled else 0.0
         context = self.batch_context or self._snapshot_context(items)
         compiled_rules = (
             rules.compile_rules(self.cfg.auto_rules)
             if self.cfg.apply_rules and self.cfg.enable_auto_rules
             else []
         )
+        if enabled:
+            debug_log.event(
+                "pipeline",
+                f"plan start items={len(items)} path_type={self.cfg.path_type} "
+                f"apply_rules={self.cfg.apply_rules} auto_rules={len(compiled_rules)} "
+                f"sanitize={self.cfg.safety.sanitize} absolute={self.absolute}",
+            )
         drafts: list[_RowDraft] = []
         compile_lines: list[str] = []
         compile_kinds: list[str] = []
@@ -792,6 +896,11 @@ class RenamePipeline:
                 compiled = compile_batch(effective_compile_lines, context)
                 expanded = compiled.evaluate()
             except TemplateError as exc:
+                if enabled:
+                    debug_log.warn(
+                        "pipeline",
+                        f"plan template_error row={exc.row} error={exc}",
+                    )
                 offset = compile_offsets[exc.row - 1]
                 message = str(exc).split(": ", 1)[-1]
                 raise TemplateError(
@@ -814,6 +923,12 @@ class RenamePipeline:
                 for source_line in compiled.lines
                 for part in source_line.parts
             )
+            if enabled:
+                debug_log.event(
+                    "pipeline",
+                    f"plan template compiled=True evaluated={len(expanded)} "
+                    f"template_detected={self._template_detected}",
+                )
         else:
             compiled = None
             expanded = list(planned_lines)
@@ -822,6 +937,7 @@ class RenamePipeline:
             self._template_detected = False
 
         pairs = []
+        sanitized_count = 0
         for line, (item, draft, kind, value) in enumerate(
             zip(items, drafts, compile_kinds, expanded, strict=True), 1
         ):
@@ -843,7 +959,10 @@ class RenamePipeline:
                         and self.cfg.path_type == pathitem.PATH_TYPE_FULL
                     ):
                         raise ValueError(tr("目标路径不能为空"))
+                    before_sanitize = full
                     full = self._sanitize_plan_target(full, item)
+                    if full != before_sanitize:
+                        sanitized_count += 1
                     if self.absolute or (
                         self._template_detected
                         and self.cfg.path_type == pathitem.PATH_TYPE_FULL
@@ -854,14 +973,31 @@ class RenamePipeline:
                 else:
                     if has_expression:
                         validate_name_segment(value)
+                    raw_name = (
+                        value + draft.ext
+                        if kind == pathitem.PATH_TYPE_STEM
+                        else (draft.stem + value if kind == pathitem.PATH_TYPE_EXT else value)
+                    )
                     final_name = self._assemble_safe_name(
                         item, draft, kind, value, has_expression=has_expression
                     )
+                    if self.cfg.safety.sanitize and final_name != raw_name:
+                        sanitized_count += 1
                     full = draft.dir_prefix + final_name
                     validate_text(full)
             except ValueError as exc:
                 raise PipelineError(row_error(line, item.full, full, exc)) from exc
             pairs.append((item.full, full))
+        if enabled:
+            dups = find_duplicate_targets(pairs)
+            changed_count = sum(1 for old, new in pairs if old != new)
+            debug_log.event(
+                "pipeline",
+                f"plan done pairs={len(pairs)} changed={changed_count} "
+                f"sanitized={sanitized_count} duplicate_groups={len(dups)} "
+                f"template_detected={self._template_detected} "
+                f"elapsed_ms={debug_log.elapsed_ms(t0)}",
+            )
         return pairs
 
     def _build_row_draft(self, item: PathItem, full: str, line_number: int) -> _RowDraft:
@@ -1280,6 +1416,16 @@ class RenamePipeline:
                     path_type=self.cfg.path_type,
                     sanitize=self.cfg.safety.sanitize,
                 )
+                if debug_log.is_enabled():
+                    ready_count = sum(1 for s in statuses if s == "ready")
+                    unchanged_count = sum(1 for s in statuses if s == "unchanged")
+                    conflict_count = sum(1 for s in statuses if s == "conflict-resolved")
+                    debug_log.event(
+                        "pipeline",
+                        f"plan_editor_mode frozen_template_plan total={len(statuses)} "
+                        f"ready={ready_count} unchanged={unchanged_count} "
+                        f"conflict_resolved={conflict_count}",
+                    )
                 pairs = actual_pairs
             elif self.absolute:
                 moves = tuple(build_absolute_moves(cast(list[AbsoluteItem], items), pairs,
@@ -1342,9 +1488,24 @@ class RenamePipeline:
         except (OSError, ValueError) as exc:
             raise PipelineError(tr("无法初始化恢复日志: {error}", error=exc)) from exc
         if outcome.template_plan:
+            if debug_log.is_enabled():
+                debug_log.event(
+                    "pipeline",
+                    f"execute_plan mode=frozen_template moves={len(selected_moves)} confirmed={confirmed}",
+                )
             return _FrozenRenamer(log, RenameResult()).run(selected_moves)
         if self.absolute:
+            if debug_log.is_enabled():
+                debug_log.event(
+                    "pipeline",
+                    f"execute_plan mode=absolute moves={len(outcome.moves)}",
+                )
             return AbsoluteRenamer(log, RenameResult()).run(list(outcome.moves))
+        if debug_log.is_enabled():
+            debug_log.event(
+                "pipeline",
+                f"execute_plan mode=standard pairs={len(outcome.pairs)}",
+            )
         return Renamer(log=log).run(list(outcome.pairs))
 
     def prepare_plan(

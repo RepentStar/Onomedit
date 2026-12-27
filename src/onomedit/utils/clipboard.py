@@ -13,6 +13,8 @@ import subprocess
 import sys
 import time
 
+from onomedit.core import debug_log
+
 CF_UNICODETEXT = 13
 CF_HDROP = 15
 
@@ -20,13 +22,34 @@ CF_HDROP = 15
 def get_text() -> str | None:
     """返回剪贴板中的纯文本；无法读取时返回 None。"""
     if os.name == "nt":
-        return _win_get_text()
+        text = _win_get_text()
+        if debug_log.is_enabled():
+            debug_log.event(
+                "clipboard",
+                f"get_text platform=nt available={text is not None} "
+                f"len={len(text) if text is not None else 0}",
+            )
+        return text
     if sys.platform == "darwin":
-        return _run(["pbpaste"])
+        text = _run(["pbpaste"])
+        if debug_log.is_enabled():
+            debug_log.event(
+                "clipboard",
+                f"get_text platform=darwin tool=pbpaste available={text is not None} "
+                f"len={len(text) if text is not None else 0}",
+            )
+        return text
     for cmd in (["xclip", "-o", "-selection", "clipboard"], ["xsel", "-b"]):
         text = _run(cmd)
         if text is not None:
+            if debug_log.is_enabled():
+                debug_log.event(
+                    "clipboard",
+                    f"get_text platform=linux tool={cmd[0]} available=True len={len(text)}",
+                )
             return text
+    if debug_log.is_enabled():
+        debug_log.event("clipboard", "get_text platform=linux tool=none available=False len=0")
     return None
 
 
@@ -38,11 +61,28 @@ def get_paths() -> list[str]:
     if os.name == "nt":
         hdrop = _win_get_hdrop()
         if hdrop is not None:
+            if debug_log.is_enabled():
+                debug_log.event(
+                    "clipboard", f"get_paths source=cf_hdrop count={len(hdrop)}"
+                )
             return hdrop
         text = _win_get_text()
-        return _parse_path_text(text) if text else []
+        paths = _parse_path_text(text) if text else []
+        if debug_log.is_enabled():
+            debug_log.event(
+                "clipboard",
+                f"get_paths source=text_fallback text_len={len(text) if text else 0} "
+                f"count={len(paths)}",
+            )
+        return paths
     text = get_text()
-    return _parse_path_text(text) if text else []
+    paths = _parse_path_text(text) if text else []
+    if debug_log.is_enabled():
+        debug_log.event(
+            "clipboard",
+            f"get_paths source=text text_len={len(text) if text else 0} count={len(paths)}",
+        )
+    return paths
 
 
 def _parse_path_text(text: str) -> list[str]:
@@ -127,9 +167,18 @@ def _win_open_clipboard(
     """短暂重试 OpenClipboard，避免被其他进程瞬时占用导致读取失败。"""
     for attempt in range(attempts):
         if user32.OpenClipboard(None):
+            if debug_log.is_enabled():
+                debug_log.event(
+                    "clipboard",
+                    f"OpenClipboard ok retries={attempt}",
+                )
             return True
         if attempt + 1 < attempts:
             time.sleep(delay)
+    if debug_log.is_enabled():
+        debug_log.warn(
+            "clipboard", f"OpenClipboard failed attempts={attempts}"
+        )
     return False
 
 

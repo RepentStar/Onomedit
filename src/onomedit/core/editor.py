@@ -17,7 +17,7 @@ import subprocess
 import threading
 import time
 
-from onomedit.core import tempfile_mgr
+from onomedit.core import debug_log, tempfile_mgr
 from onomedit.i18n import tr
 
 # 快速退出经验阈值（秒）：更短且文件未改 → 判定启动器型
@@ -266,14 +266,37 @@ def launch_and_wait(
     # 临时文件路径作为编辑器命令的最后一个参数（编辑器打开它）
     cmd_args = [exe, *args[1:], os.fspath(temp_path)]
     spawn_cmd = _build_windows_batch_cmdline(cmd_args) if via_shell else cmd_args
+    foreground_process_editor = _is_foreground_process_editor(exe)
+    explicit_wait = _has_wait_flag(args)
+    if foreground_process_editor:
+        strategy = "foreground"
+    elif multi_tab:
+        strategy = "multi_tab"
+    elif explicit_wait:
+        strategy = "explicit_wait"
+    else:
+        strategy = "process_wait"
     start = time.monotonic()
     deadline = start + timeout
     try:
         proc = subprocess.Popen(spawn_cmd)
     except OSError as e:
+        if debug_log.is_enabled():
+            debug_log.warn(
+                "editor",
+                f"launch_and_wait spawn_failed exe={exe!r} via_shell={via_shell} "
+                f"strategy={strategy} error={e}",
+            )
         raise EditorError(
             tr("无法启动编辑器 {command}: {error}", command=repr(editor_cmd), error=e)
         ) from e
+
+    if debug_log.is_enabled():
+        debug_log.event(
+            "editor",
+            f"launch_and_wait started pid={proc.pid} exe={exe!r} via_shell={via_shell} "
+            f"strategy={strategy} timeout={timeout:g} temp={temp_path}",
+        )
 
     # 后台线程把焦点转到编辑器主窗口（GUI 点击「开始」后的体验）
     threading.Thread(target=_focus_editor_window, args=(proc.pid,), daemon=True).start()
@@ -281,21 +304,20 @@ def launch_and_wait(
     status = on_status or (lambda msg: None)
     message = tr("等待编辑器超时（{timeout}s），已中止", timeout=f"{timeout:g}")
 
-    foreground_process_editor = _is_foreground_process_editor(exe)
-    explicit_wait = _has_wait_flag(args)
     if not foreground_process_editor and multi_tab:
         # 多标签型：不依赖进程退出，直接轮询等保存
         status(tr("编辑器已启动（多标签模式），等待文件保存…"))
-        _poll_save(temp_path, sig, deadline, status)
+        _poll_save(temp_path, sig, deadline, status, start=start)
         return
 
     while True:
-        _check_deadline(deadline, status, message)
-        completed = proc.poll() is not None
-        _check_deadline(deadline, status, message)
+        _check_deadline(deadline, status, message, start=start)
+        exit_code = proc.poll()
+        completed = exit_code is not None
+        _check_deadline(deadline, status, message, start=start)
         if completed:
             elapsed = time.monotonic() - start
-            _check_deadline(deadline, status, message)
+            _check_deadline(deadline, status, message, start=start)
             try:
                 current_sig = tempfile_mgr.signature(temp_path)
             except OSError:
@@ -309,7 +331,7 @@ def launch_and_wait(
                     raise
             else:
                 changed = tempfile_mgr.changed(sig, current_sig)
-            _check_deadline(deadline, status, message)
+            _check_deadline(deadline, status, message, start=start)
             if (
                 not foreground_process_editor
                 and not explicit_wait
@@ -317,32 +339,66 @@ def launch_and_wait(
                 and not changed
             ):
                 # 快速退出且文件未修改 → 启动器型：轮询等待用户保存
+                if debug_log.is_enabled():
+                    debug_log.event(
+                        "editor",
+                        f"launch_and_wait quick_exit_fallback pid={proc.pid} "
+                        f"exit_code={exit_code} elapsed_ms={max(0, int(elapsed * 1000))}",
+                    )
                 status(tr("检测到启动器型编辑器，等待文件保存（超时后中止）…"))
-                _poll_save(temp_path, sig, deadline, status)
+                _poll_save(temp_path, sig, deadline, status, start=start)
+                return
+            if debug_log.is_enabled():
+                debug_log.event(
+                    "editor",
+                    f"launch_and_wait completed pid={proc.pid} strategy={strategy} "
+                    f"exit_code={exit_code} changed={changed} "
+                    f"elapsed_ms={max(0, int(elapsed * 1000))}",
+                )
             return  # 文件已保存或进程存活较久后退出 → 正常继续
         time.sleep(min(PROCESS_POLL_INTERVAL, max(0, deadline - time.monotonic())))
 
 
-def _check_deadline(deadline: float, status, message: str) -> None:
-    if time.monotonic() >= deadline:
+def _check_deadline(
+    deadline: float, status, message: str, *, start: float | None = None
+) -> None:
+    now = time.monotonic()
+    if now >= deadline:
+        if debug_log.is_enabled():
+            elapsed = max(0, int((now - start) * 1000)) if start is not None else -1
+            debug_log.warn(
+                "editor", f"wait_timeout elapsed_ms={elapsed} message={message}"
+            )
         status(message)
         raise EditorTimeoutError(message)
 
 
-def _poll_save(temp_path, sig, deadline: float, status) -> None:
+def _poll_save(
+    temp_path, sig, deadline: float, status, *, start: float | None = None
+) -> None:
     """轮询等待临时文件被修改（用户保存）；超时后中止。"""
     message = tr("等待保存超时，已中止")
+    poll_start = time.monotonic() if start is None else start
+    polls = 0
     while True:
-        _check_deadline(deadline, status, message)
+        _check_deadline(deadline, status, message, start=poll_start)
+        polls += 1
         try:
             current_sig = tempfile_mgr.signature(temp_path)
         except OSError:
-            _check_deadline(deadline, status, message)
+            _check_deadline(deadline, status, message, start=poll_start)
             time.sleep(min(POLL_INTERVAL, max(0, deadline - time.monotonic())))
             continue
         changed = tempfile_mgr.changed(sig, current_sig)
-        _check_deadline(deadline, status, message)
+        _check_deadline(deadline, status, message, start=poll_start)
         if changed:
+            if debug_log.is_enabled():
+                elapsed = max(0, int((time.monotonic() - poll_start) * 1000))
+                debug_log.event(
+                    "editor",
+                    f"poll_save hit temp={temp_path} polls={polls} "
+                    f"sig={sig}->{current_sig} elapsed_ms={elapsed}",
+                )
             return
         time.sleep(min(POLL_INTERVAL, max(0, deadline - time.monotonic())))
 
@@ -384,13 +440,29 @@ def _focus_editor_window(pid: int) -> None:
     while time.monotonic() < deadline and not found:
         try:
             user32.EnumWindows(_enum, None)
-        except Exception:  # noqa: BLE001 - 聚焦是尽力而为
+        except Exception as exc:  # noqa: BLE001 - 聚焦是尽力而为
+            if debug_log.is_enabled():
+                debug_log.warn(
+                    "editor", f"focus_window pid={pid} status=enum_error error={exc}"
+                )
             return
         if not found:
             time.sleep(0.3)
     if found:
         try:
-            user32.SetForegroundWindow(found[0])
-            user32.BringWindowToTop(found[0])
-        except Exception:  # noqa: BLE001 - 聚焦失败不影响流程
-            pass
+            fg_ok = bool(user32.SetForegroundWindow(found[0]))
+            top_ok = bool(user32.BringWindowToTop(found[0]))
+            if debug_log.is_enabled():
+                debug_log.event(
+                    "editor",
+                    f"focus_window pid={pid} status=focused hwnd={found[0]} "
+                    f"set_foreground={fg_ok} bring_to_top={top_ok}",
+                )
+        except Exception as exc:  # noqa: BLE001 - 聚焦失败不影响流程
+            if debug_log.is_enabled():
+                debug_log.warn(
+                    "editor",
+                    f"focus_window pid={pid} status=focus_error hwnd={found[0]} error={exc}",
+                )
+    elif debug_log.is_enabled():
+        debug_log.event("editor", f"focus_window pid={pid} status=no_visible_window")

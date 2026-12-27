@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import errno
 import os
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from onomedit.core import pathitem
+from onomedit.core import debug_log, pathitem
 from onomedit.core.absolute_path import (
     AbsoluteItem,
     DirectoryEntry,
@@ -99,6 +100,8 @@ def _protect_logs(log_dir: Path, moves: list[AbsoluteMove]) -> None:
 def build_absolute_moves(
     items: list[AbsoluteItem], pairs: list[tuple[str, str]], log_dir: Path
 ) -> list[AbsoluteMove]:
+    enabled = debug_log.is_enabled()
+    t0 = time.monotonic() if enabled else 0.0
     moves = []
     goals: dict[str, AbsoluteMove] = {}
     source_ancestors = set()
@@ -113,6 +116,11 @@ def build_absolute_moves(
             occupant = entry_identity(target) if not parent.missing else None
             skipped, case_only = _same_entry(source, target, parent, occupant)
             if not skipped and source.parent.device != parent.device:
+                if enabled:
+                    debug_log.warn(
+                        "absolute_rename",
+                        f"build_absolute_moves cross_volume line={line} old={old} target={target}",
+                    )
                 raise OSError(tr("跨卷移动需要在同一卷内执行"))
         except OSError as exc:
             raise ValueError(row_error(line, old, target, exc)) from exc
@@ -124,6 +132,11 @@ def build_absolute_moves(
         source_ancestors.update(source.parent.ancestors())
         if not skipped:
             if conflict := goals.get(move.key):
+                if enabled:
+                    debug_log.warn(
+                        "absolute_rename",
+                        f"build_absolute_moves duplicate_target line={line} target={target}",
+                    )
                 reason = tr("检测到目标重名")
                 raise ValueError(
                     f"{conflict.describe(reason)}\n{move.describe(reason)}"
@@ -133,14 +146,41 @@ def build_absolute_moves(
 
     try:
         _protect_logs(log_dir, moves)
+    except ValueError:
+        if enabled:
+            debug_log.warn(
+                "absolute_rename",
+                f"build_absolute_moves log_protection_conflict log_dir={log_dir}",
+            )
+        raise
     except OSError as exc:
+        if enabled:
+            debug_log.warn(
+                "absolute_rename",
+                f"build_absolute_moves log_protection_error log_dir={log_dir} error={exc}",
+            )
         raise ValueError(
             tr("无法检查活动日志目录 {path}: {error}", path=log_dir, error=exc)
         ) from exc
     ancestors = source_ancestors | target_ancestors
     for move in goals.values():
         if move.key in ancestors or move.source.key in ancestors:
+            if enabled:
+                debug_log.warn(
+                    "absolute_rename",
+                    f"build_absolute_moves directory_dependency line={move.line} "
+                    f"old={move.source.path} target={move.target}",
+                )
             raise ValueError(move.describe(tr("存在目录依赖，请拆成多次执行")))
+    if enabled:
+        skipped_count = sum(1 for m in moves if m.skipped)
+        case_only_count = sum(1 for m in moves if m.case_only)
+        debug_log.event(
+            "absolute_rename",
+            f"build_absolute_moves ok count={len(moves)} skipped={skipped_count} "
+            f"case_only={case_only_count} log_protected=True same_volume=True "
+            f"dependencies_ok=True elapsed_ms={debug_log.elapsed_ms(t0)}",
+        )
     return moves
 
 
@@ -153,6 +193,8 @@ class AbsoluteRenamer:
         self._tmp_seq = 0
 
     def run(self, moves: list[AbsoluteMove]) -> RenameResult:
+        enabled = debug_log.is_enabled()
+        t0 = time.monotonic() if enabled else 0.0
         moving = {
             move.source.key: index
             for index, move in enumerate(moves)
@@ -189,6 +231,13 @@ class AbsoluteRenamer:
                     stage_failures.add(index)
                     self._record_failure(move, exc)
 
+        if enabled:
+            debug_log.event(
+                "absolute_rename",
+                f"AbsoluteRenamer.run moves={len(moves)} staged={len(staged)} "
+                f"stage_failures={len(stage_failures)}",
+            )
+
         done = [False] * len(moves)
         failed_dependencies = set(stage_failures)
 
@@ -198,6 +247,11 @@ class AbsoluteRenamer:
             if moves[start].skipped:
                 done[start] = True
                 self.result.skipped.append(moves[start].source.path)
+                if enabled:
+                    debug_log.event(
+                        "absolute_rename",
+                        f"AbsoluteRenamer skip line={moves[start].line} path={moves[start].source.path}",
+                    )
                 continue
             if start in stage_failures:
                 done[start] = True
@@ -236,6 +290,14 @@ class AbsoluteRenamer:
                     self._run_single(
                         idx, moves, dependencies, staged, failed_dependencies
                     )
+        if enabled:
+            debug_log.event(
+                "absolute_rename",
+                f"AbsoluteRenamer.run done total={self.result.total} "
+                f"success={len(self.result.success)} failed={len(self.result.failed)} "
+                f"skipped={len(self.result.skipped)} log_errors={len(self.result.log_errors)} "
+                f"elapsed_ms={debug_log.elapsed_ms(t0)}",
+            )
         return self.result
 
     def _run_single(
@@ -290,6 +352,12 @@ class AbsoluteRenamer:
 
         if precheck_failure is not None:
             failed_idx, error = precheck_failure
+            if debug_log.is_enabled():
+                debug_log.warn(
+                    "absolute_rename",
+                    f"AbsoluteRenamer cycle_precheck_failed size={len(cycle)} "
+                    f"failed_line={moves[failed_idx].line} error={error}; rolling back",
+                )
             for idx, temp in temps:
                 failed_dependencies.add(idx)
                 move = moves[idx]
@@ -300,6 +368,11 @@ class AbsoluteRenamer:
                 )
                 self._record_failure(move, exc, temp)
             return
+
+        if debug_log.is_enabled():
+            debug_log.event(
+                "absolute_rename", f"AbsoluteRenamer cycle_precheck_ok size={len(cycle)}"
+            )
 
         placed: list[tuple[int, str, str]] = []
         placement_failure: tuple[int, Exception] | None = None
@@ -314,6 +387,12 @@ class AbsoluteRenamer:
 
         if placement_failure is not None:
             failed_idx, error = placement_failure
+            if debug_log.is_enabled():
+                debug_log.warn(
+                    "absolute_rename",
+                    f"AbsoluteRenamer cycle_place_failed size={len(cycle)} "
+                    f"placed={len(placed)} failed_line={moves[failed_idx].line} error={error}; rolling back",
+                )
             # Move already-placed members back to their temporary paths first so
             # all original source slots are free for full cycle rollback.
             undo_errors: dict[int, str] = {}
@@ -353,10 +432,21 @@ class AbsoluteRenamer:
 
     def _record_success(self, move: AbsoluteMove, landed: str) -> None:
         self.result.success.append((move.source.path, landed))
+        if debug_log.is_enabled():
+            debug_log.event(
+                "absolute_rename",
+                f"AbsoluteRenamer move ok line={move.line} {move.source.path} -> {landed}"
+                + (f" requested={move.target}" if landed != move.target else ""),
+            )
         try:
             self.log.record(move.source.path, landed)
         except OSError as exc:
             self.result.log_errors.append(f"{move.source.path} -> {landed}: {exc}")
+            if debug_log.is_enabled():
+                debug_log.warn(
+                    "absolute_rename",
+                    f"AbsoluteRenamer log_record_fail line={move.line} error={exc}",
+                )
 
     def _check_parent(
         self, parent: ParentState, path: str, *, create: bool = False
@@ -444,6 +534,12 @@ class AbsoluteRenamer:
                         raise
                 else:
                     self._reserved.add(key)
+                    if debug_log.is_enabled():
+                        debug_log.event(
+                            "absolute_rename",
+                            f"AbsoluteRenamer place line={move.line} from={path} -> {candidate}"
+                            + (f" conflict_number={number}" if number > 0 else ""),
+                        )
                     return candidate
             if has_dependency:
                 raise OSError(tr("待移动的目标占用项已变化: {path}", path=candidate))
@@ -468,6 +564,11 @@ class AbsoluteRenamer:
                     "暂存恢复失败，恢复路径: {path}；{error}", path=temp, error=exc
                 )
         self.result.failed.append((move.source.path, move.target, reason))
+        if debug_log.is_enabled():
+            debug_log.warn(
+                "absolute_rename",
+                f"AbsoluteRenamer move fail line={move.line} {move.source.path} -> {move.target} error={reason}",
+            )
         try:
             self.log.record_error(move.describe(reason))
         except OSError as exc:

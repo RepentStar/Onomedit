@@ -10,6 +10,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
+from onomedit.core import debug_log
 from onomedit.core.pathitem import (
     PATH_TYPE_EXT as PATH_TYPE_EXT,
     PATH_TYPE_FULL as PATH_TYPE_FULL,
@@ -130,12 +131,25 @@ def detect_default_editor() -> str:
     """探测默认编辑器命令，优先使用 ``$EDITOR``。"""
     editor_from_env = os.environ.get("EDITOR", "").strip()
     if editor_from_env:
+        if debug_log.is_enabled():
+            debug_log.event(
+                "config", f"detect_default_editor source=EDITOR editor={editor_from_env!r}"
+            )
         return editor_from_env
     if os.name == "nt":
-        return _detect_win_editor()
-    if sys.platform == "darwin":
-        return _detect_macos_editor()
-    return _detect_linux_editor()
+        detected = _detect_win_editor()
+        source = "windows"
+    elif sys.platform == "darwin":
+        detected = _detect_macos_editor()
+        source = "darwin"
+    else:
+        detected = _detect_linux_editor()
+        source = "linux"
+    if debug_log.is_enabled():
+        debug_log.event(
+            "config", f"detect_default_editor source={source} editor={detected!r}"
+        )
+    return detected
 
 
 def _detect_win_editor() -> str:
@@ -241,6 +255,11 @@ def load_config() -> Config:
     if not path.exists():
         cfg = default_config()
         _ensure_default_editor(cfg)
+        if debug_log.is_enabled():
+            debug_log.event(
+                "config",
+                f"load_config status=created_default path={path} editor={cfg.editor!r}",
+            )
         save_config(cfg)
         return cfg
     try:
@@ -249,20 +268,36 @@ def load_config() -> Config:
             raise ValueError("config root is not an object")
         cfg = from_dict(raw)
         cfg = migrate(cfg)
+        auto_detected = False
         if not cfg.editor.strip():
             before = cfg.editor
             _ensure_default_editor(cfg)
             if cfg.editor != before:
+                auto_detected = True
                 save_config(cfg)
+        if debug_log.is_enabled():
+            debug_log.event(
+                "config",
+                f"load_config status=loaded path={path} version={cfg.version} "
+                f"editor={cfg.editor!r} auto_detected_editor={auto_detected}",
+            )
         return cfg
-    except (OSError, ValueError, json.JSONDecodeError):
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        backup = path.with_suffix(".json.bak")
+        backed_up = False
         try:
-            backup = path.with_suffix(".json.bak")
             os.replace(path, backup)
+            backed_up = True
         except OSError:
             pass
         cfg = default_config()
         _ensure_default_editor(cfg)
+        if debug_log.is_enabled():
+            debug_log.warn(
+                "config",
+                f"load_config status=corrupt_fallback path={path} backup={backup} "
+                f"backed_up={backed_up} error={exc} editor={cfg.editor!r}",
+            )
         save_config(cfg)
         return cfg
 
@@ -275,6 +310,8 @@ def save_config(cfg: Config) -> None:
         json.dumps(to_dict(cfg), ensure_ascii=False, indent=2), encoding="utf-8"
     )
     os.replace(tmp, path)
+    if debug_log.is_enabled():
+        debug_log.event("config", f"save_config path={path} version={cfg.version}")
 
 
 def migrate(cfg: Config) -> Config:
@@ -416,4 +453,7 @@ def set_value(cfg: Config, dotted_path: str, raw: str) -> str:
         setattr(obj, parts[-1], value)
     else:
         obj[parts[-1]] = value
-    return f"{dotted_path} = {json.dumps(value, ensure_ascii=False, default=str)}"
+    result = f"{dotted_path} = {json.dumps(value, ensure_ascii=False, default=str)}"
+    if debug_log.is_enabled():
+        debug_log.event("config", f"set_value {result}")
+    return result

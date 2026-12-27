@@ -7,8 +7,10 @@ import os
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
+from onomedit.core import debug_log
 from onomedit.core.absolute_path import (
     AbsoluteItem,
     SourceEntry,
@@ -64,6 +66,8 @@ def read_stream_paths(stream=None) -> list[str]:
         cleaned = line.rstrip("\r\n")
         if cleaned.strip():
             out.append(cleaned)
+    if debug_log.is_enabled():
+        debug_log.event("collection", f"read_stream_paths lines={len(out)}")
     return out
 
 
@@ -76,29 +80,42 @@ def collect_paths(
     独占路径段的 ** 默认匹配零层或任意多层目录。
     recursive=True 时，为其余通配符模式在最后一个路径段前插入 **。
     """
+    enabled = debug_log.is_enabled()
+    t0 = time.monotonic() if enabled else 0.0
     paths: list[str] = []
+    source = "none"
     if raw_paths:
         paths.extend(raw_paths)
+        source = "args"
     elif use_clipboard:
         # 剪贴板：优先 CF_HDROP（资源管理器复制文件/文件夹），否则解析文本路径
         paths.extend(clipboard_util.get_paths())
+        source = "clipboard"
     expanded: list[str] = []
     separators = os.sep + (os.altsep or "")
+    literal_count = 0
+    glob_count = 0
+    rewritten_count = 0
     for p in paths:
         if os.path.exists(p):
+            literal_count += 1
             expanded.append(p)
         elif glob.has_magic(p):
+            glob_count += 1
             tail = os.path.splitdrive(p)[1]
             if os.altsep:
                 tail = tail.replace(os.altsep, os.sep)
             has_globstar = "**" in tail.split(os.sep)
             recursive_glob = recursive or has_globstar
+            pattern = p
             if recursive:
                 if not has_globstar:
                     trimmed = p.rstrip(separators)
                     parent, name = os.path.split(trimmed)
-                    p = os.path.join(parent, "**", name) + p[len(trimmed) :]
-            for match in glob.glob(p, recursive=True):
+                    pattern = os.path.join(parent, "**", name) + p[len(trimmed) :]
+                    rewritten_count += 1
+            matched_here = 0
+            for match in glob.glob(pattern, recursive=True):
                 # 目录匹配项可能自带尾部分隔符，编辑器需要其实际名称。
                 parent, name = os.path.split(match)
                 candidate = match if name else parent
@@ -106,9 +123,24 @@ def collect_paths(
                     not recursive_glob or not os.path.isdir(candidate)
                 ):
                     expanded.append(candidate)
+                    matched_here += 1
+            if enabled:
+                debug_log.event(
+                    "collection",
+                    f"collect_paths glob pattern={p!r} effective={pattern!r} "
+                    f"recursive={recursive_glob} matched={matched_here}",
+                )
         else:
             expanded.append(p)
-    return [p for p in expanded if os.path.exists(p)]
+    result = [p for p in expanded if os.path.exists(p)]
+    if enabled:
+        debug_log.event(
+            "collection",
+            f"collect_paths source={source} inputs={len(paths)} literal={literal_count} "
+            f"globs={glob_count} recursive_rewrites={rewritten_count} "
+            f"matched={len(result)} elapsed_ms={debug_log.elapsed_ms(t0)}",
+        )
+    return result
 
 
 def build_items(paths: list[str]) -> list[PathItem]:
@@ -130,6 +162,11 @@ def dedupe_items(items: list[PathItem]) -> list[PathItem]:
             continue
         seen.add(key)
         out.append(item)
+    if debug_log.is_enabled():
+        debug_log.event(
+            "collection",
+            f"dedupe_items before={len(items)} after={len(out)} removed={len(items) - len(out)}",
+        )
     return out
 
 
@@ -259,6 +296,8 @@ def filter_gitignored(items: list[PathItem]) -> list[PathItem]:
     if not items:
         return items
 
+    enabled = debug_log.is_enabled()
+    t0 = time.monotonic() if enabled else 0.0
     use_env_override = bool(
         os.environ.get("GIT_DIR")
         or os.environ.get("GIT_WORK_TREE")
@@ -289,6 +328,13 @@ def filter_gitignored(items: list[PathItem]) -> list[PathItem]:
         root_key = path_case_key(os.path.normpath(root))
         repositories.setdefault(root_key, (root, []))[1].append((index, relative))
 
+    if enabled:
+        debug_log.event(
+            "collection",
+            f"filter_gitignored items={len(items)} repos={len(repositories)} "
+            f"env_override={use_env_override}",
+        )
+
     ignored_indices: set[int] = set()
     git_kwargs = _git_subprocess_kwargs()
     for root, candidates in repositories.values():
@@ -298,6 +344,7 @@ def filter_gitignored(items: list[PathItem]) -> list[PathItem]:
         if has_pathspec_magic:
             command.append("--literal-pathspecs")
         command.extend(["-C", root, "check-ignore", "-z", "--stdin"])
+        used_fallback = False
         try:
             result = subprocess.run(
                 command,
@@ -307,7 +354,13 @@ def filter_gitignored(items: list[PathItem]) -> list[PathItem]:
                 check=False,
                 **git_kwargs,
             )
-        except (OSError, subprocess.SubprocessError, ValueError):
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            if enabled:
+                debug_log.warn(
+                    "collection",
+                    f"filter_gitignored repo={root} candidates={len(candidates)} "
+                    f"fallback=keep_all error={exc}",
+                )
             continue
         if (
             has_pathspec_magic
@@ -318,6 +371,7 @@ def filter_gitignored(items: list[PathItem]) -> list[PathItem]:
             # Some Git versions reject --literal-pathspecs for check-ignore.
             # A ./ prefix prevents leading pathspec magic while preserving the
             # literal repository-relative path on those versions.
+            used_fallback = True
             fallback_payload = b"".join(
                 b"./" + os.fsencode(path) + b"\0" for _, path in candidates
             )
@@ -330,12 +384,30 @@ def filter_gitignored(items: list[PathItem]) -> list[PathItem]:
                     check=False,
                     **git_kwargs,
                 )
-            except (OSError, subprocess.SubprocessError, ValueError):
+            except (OSError, subprocess.SubprocessError, ValueError) as exc:
+                if enabled:
+                    debug_log.warn(
+                        "collection",
+                        f"filter_gitignored repo={root} candidates={len(candidates)} "
+                        f"fallback=keep_all error={exc}",
+                    )
                 continue
         if result.returncode not in (0, 1):
+            if enabled:
+                debug_log.warn(
+                    "collection",
+                    f"filter_gitignored repo={root} candidates={len(candidates)} "
+                    f"returncode={result.returncode} fallback=keep_all",
+                )
             continue
         output = result.stdout
         if output and not output.endswith(b"\0"):
+            if enabled:
+                debug_log.warn(
+                    "collection",
+                    f"filter_gitignored repo={root} candidates={len(candidates)} "
+                    "fallback=keep_all reason=unterminated_output",
+                )
             continue
         try:
             ignored_paths = {
@@ -343,20 +415,46 @@ def filter_gitignored(items: list[PathItem]) -> list[PathItem]:
                 for path in output.split(b"\0")
                 if path
             }
-        except UnicodeError:
+        except UnicodeError as exc:
+            if enabled:
+                debug_log.warn(
+                    "collection",
+                    f"filter_gitignored repo={root} candidates={len(candidates)} "
+                    f"fallback=keep_all error={exc}",
+                )
             continue
         candidate_paths = {
             os.path.normcase(os.path.normpath(path)) for _, path in candidates
         }
         if not ignored_paths <= candidate_paths:
+            if enabled:
+                debug_log.warn(
+                    "collection",
+                    f"filter_gitignored repo={root} candidates={len(candidates)} "
+                    "fallback=keep_all reason=unexpected_output_path",
+                )
             continue
-        ignored_indices.update(
+        repo_ignored = [
             index
             for index, path in candidates
             if os.path.normcase(os.path.normpath(path)) in ignored_paths
-        )
+        ]
+        ignored_indices.update(repo_ignored)
+        if enabled:
+            debug_log.event(
+                "collection",
+                f"filter_gitignored repo={root} candidates={len(candidates)} "
+                f"ignored={len(repo_ignored)} dot_slash_fallback={used_fallback}",
+            )
 
-    return [item for index, item in enumerate(items) if index not in ignored_indices]
+    out = [item for index, item in enumerate(items) if index not in ignored_indices]
+    if enabled:
+        debug_log.event(
+            "collection",
+            f"filter_gitignored before={len(items)} after={len(out)} "
+            f"ignored={len(ignored_indices)} elapsed_ms={debug_log.elapsed_ms(t0)}",
+        )
+    return out
 
 
 def _has_pathspec_magic(path: str) -> bool:
@@ -397,6 +495,12 @@ def filter_overlapping_directories(items: list[PathItem]) -> list[PathItem]:
             and resolved_path not in resolved_overlaps
         ):
             out.append(item)
+    if debug_log.is_enabled():
+        debug_log.event(
+            "collection",
+            f"filter_overlapping_directories before={len(items)} after={len(out)} "
+            f"removed={len(items) - len(out)}",
+        )
     return out
 
 
@@ -437,7 +541,14 @@ def expand_subdirs(items: list[PathItem], depth: int) -> list[PathItem]:
     """把目录项展开为其（限层级）子内容：depth=1 为直接子项，depth=2 再含下一层；
     depth<=0 不展开；展开后的目录项本身不再保留。"""
     if depth <= 0:
+        if debug_log.is_enabled():
+            debug_log.event(
+                "collection",
+                f"expand_subdirs depth={depth} before={len(items)} after={len(items)} elapsed_ms=0",
+            )
         return items
+    enabled = debug_log.is_enabled()
+    t0 = time.monotonic() if enabled else 0.0
     out: list[PathItem] = []
     for item in items:
         p = item.full
@@ -455,6 +566,12 @@ def expand_subdirs(items: list[PathItem], depth: int) -> list[PathItem]:
                 out.append(PathItem(os.path.join(root, d)))
             for f in files:
                 out.append(PathItem(os.path.join(root, f)))
+    if enabled:
+        debug_log.event(
+            "collection",
+            f"expand_subdirs depth={depth} before={len(items)} after={len(out)} "
+            f"elapsed_ms={debug_log.elapsed_ms(t0)}",
+        )
     return out
 
 
@@ -484,10 +601,17 @@ def sort_items(
     - 名称/路径排序用 ``normcase`` 保证 Windows 上大小写不敏感且结果可预测；
       时间/大小排序取 stat 值，stat 失败（权限等）时按 0 处理不中断流程。
     """
+    enabled = debug_log.is_enabled()
+    t0 = time.monotonic() if enabled else 0.0
     if sort_by == SORT_BY_DEFAULT or sort_by not in SORT_BY_CHOICES:
-        if reverse:
-            return list(reversed(items))
-        return items
+        result = list(reversed(items)) if reverse else items
+        if enabled:
+            debug_log.event(
+                "collection",
+                f"sort_items sort_by={sort_by} reverse={reverse} count={len(result)} "
+                f"elapsed_ms={debug_log.elapsed_ms(t0)}",
+            )
+        return result
     if sort_by == SORT_BY_NAME:
         key = lambda i: i.name.lower()
     elif sort_by == SORT_BY_PATH:
@@ -498,7 +622,14 @@ def sort_items(
         key = lambda i: _stat_ctime(i.full)
     else:  # SORT_BY_SIZE
         key = lambda i: _stat_attr(i.full, "st_size")
-    return sorted(items, key=key, reverse=reverse)
+    result = sorted(items, key=key, reverse=reverse)
+    if enabled:
+        debug_log.event(
+            "collection",
+            f"sort_items sort_by={sort_by} reverse={reverse} count={len(result)} "
+            f"elapsed_ms={debug_log.elapsed_ms(t0)}",
+        )
+    return result
 
 
 def _stat_attr(path: str, attr: str):
@@ -547,4 +678,15 @@ def apply_excludes(
         if exclude.system and fileattr.is_system(p):
             continue
         out.append(item)
+    if debug_log.is_enabled():
+        active = [
+            name
+            for name in ("files", "dirs", "symlinks", "readonly", "hidden", "system")
+            if getattr(exclude, name, False)
+        ]
+        debug_log.event(
+            "collection",
+            f"apply_excludes flags={','.join(active) or 'none'} absolute={absolute} "
+            f"before={len(items)} after={len(out)} excluded={len(items) - len(out)}",
+        )
     return out

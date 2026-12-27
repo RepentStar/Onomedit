@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from onomedit.core import debug_log
 from onomedit.i18n import tr
 
 SEPARATOR = "<-->"
@@ -333,6 +334,8 @@ class UndoStore:
     def lock(self):
         check_log_dir(self.log_dir)
         self.log_dir.mkdir(parents=True, exist_ok=True)
+        enabled = debug_log.is_enabled()
+        t0 = time.monotonic() if enabled else 0.0
         with open_log_file(self.lock_path, "a+b") as lock:
             if os.name == "nt":
                 import msvcrt
@@ -342,22 +345,48 @@ class UndoStore:
                     lock.write(b"\0")
                     lock.flush()
                 lock.seek(0)
+                waits = 0
                 while True:
                     try:
                         msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
                         break
                     except OSError:
+                        waits += 1
                         time.sleep(0.05)
+                if enabled:
+                    debug_log.event(
+                        "undo",
+                        f"operation_lock acquired path={self.lock_path} waits={waits} "
+                        f"wait_ms={debug_log.elapsed_ms(t0)}",
+                    )
                 try:
                     yield
                 finally:
                     lock.seek(0)
                     msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+                    if enabled and debug_log.is_enabled():
+                        debug_log.event(
+                            "undo",
+                            f"operation_lock released path={self.lock_path} "
+                            f"held_ms={debug_log.elapsed_ms(t0)}",
+                        )
             else:
                 import fcntl
 
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+                if enabled:
+                    debug_log.event(
+                        "undo",
+                        f"operation_lock acquired path={self.lock_path} "
+                        f"wait_ms={debug_log.elapsed_ms(t0)}",
+                    )
                 try:
                     yield
                 finally:
                     fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+                    if enabled and debug_log.is_enabled():
+                        debug_log.event(
+                            "undo",
+                            f"operation_lock released path={self.lock_path} "
+                            f"held_ms={debug_log.elapsed_ms(t0)}",
+                        )

@@ -9,6 +9,7 @@ import stat
 from dataclasses import replace
 from pathlib import Path
 
+from onomedit.core import debug_log
 from onomedit.core.undo import (
     SEPARATOR,
     EntryRef,
@@ -59,6 +60,7 @@ class RenameLogger:
     def clear_history(self) -> None:
         """Remove history and undo files while holding the operation lock."""
         with self.operation_lock():
+            removed = 0
             for name in (
                 "last.log",
                 "history.log",
@@ -70,16 +72,26 @@ class RenameLogger:
                 path = self.log_dir / name
                 try:
                     path.unlink()
+                    removed += 1
                 except FileNotFoundError:
                     pass
                 except OSError as exc:
+                    if debug_log.is_enabled():
+                        debug_log.warn(
+                            "logger", f"clear_history failed path={path} error={exc}"
+                        )
                     raise OSError(exc.errno, f"{path}: {exc.strerror}", str(path)) from exc
+            if debug_log.is_enabled():
+                debug_log.event(
+                    "logger", f"clear_history done dir={self.log_dir} removed={removed}"
+                )
 
     def begin_session(self) -> None:
         """开始一次重命名会话：幂等归档旧会话并清空最近一次日志。"""
         with self.operation_lock():
             undo_bytes = self.undo.read_bytes()
             state = parse_state(undo_bytes)
+            archived_session_id = None
             if state.cursor == "Last":
                 last_pairs = self._parse_pairs(read_optional(self.last_path))
                 history_bytes = (
@@ -99,6 +111,7 @@ class RenameLogger:
                             self._append_session(state, entries) if entries else None
                         )
                     if session is not None:
+                        archived_session_id = session.id
                         state.cursor = session.id
                         self.undo.save(state)
             check_log_dir(self.log_dir)
@@ -108,6 +121,12 @@ class RenameLogger:
                 state.cursor = "Last"
                 self.undo.save(state)
             self._session_open = True
+            if debug_log.is_enabled():
+                debug_log.event(
+                    "logger",
+                    f"begin_session dir={self.log_dir} archived_session={archived_session_id} "
+                    f"sessions={len(state.sessions)} cursor={state.cursor}",
+                )
 
     def record(self, old: str, new: str) -> None:
         """记录一次成功重命名（追加历史 + 最近一次）。"""
@@ -185,6 +204,11 @@ class RenameLogger:
                     for old, new in pairs
                 ),
             )
+            if debug_log.is_enabled():
+                debug_log.event(
+                    "logger",
+                    f"migrate_legacy_identities migrated={len(pairs)} path={self.identity_path}",
+                )
 
     def read_identities(
         self, pairs: list[tuple[str, str]]
@@ -296,7 +320,7 @@ class RenameLogger:
             if session.entries:
                 groups.append(RestoreGroup(session.id, None, tuple(session.entries)))
 
-        return RestoreSnapshot(
+        snapshot = RestoreSnapshot(
             tuple(groups),
             all_history,
             last_bytes,
@@ -304,6 +328,14 @@ class RenameLogger:
             identity_bytes,
             undo_bytes,
         )
+        if debug_log.is_enabled():
+            debug_log.event(
+                "logger",
+                f"restore_snapshot all_history={all_history} cursor={state.cursor} "
+                f"legacy_history={legacy_history} groups={len(groups)} "
+                f"entries={len(snapshot.entries)}",
+            )
+        return snapshot
 
     def _verify_restore_snapshot(self, snapshot: RestoreSnapshot) -> None:
         if (
@@ -312,7 +344,18 @@ class RenameLogger:
             or self._read_identity_bytes() != snapshot.identity_bytes
             or self.undo.read_bytes() != snapshot.undo_bytes
         ):
+            if debug_log.is_enabled():
+                debug_log.warn(
+                    "logger",
+                    f"verify_restore_snapshot mismatch dir={self.log_dir}",
+                )
             raise ValueError(tr("恢复日志已变化，请重新检查并确认"))
+        if debug_log.is_enabled():
+            debug_log.event(
+                "logger",
+                f"verify_restore_snapshot ok groups={len(snapshot.groups)} "
+                f"entries={len(snapshot.entries)}",
+            )
 
     def _materialize_restore(self, snapshot: RestoreSnapshot) -> list[RestoreGroup]:
         state = parse_state(snapshot.undo_bytes)
@@ -348,6 +391,12 @@ class RenameLogger:
             state.sessions.remove(session)
             state.cursor = state.sessions[-1].id if state.sessions else "Done"
         self.undo.save(state)
+        if debug_log.is_enabled():
+            debug_log.event(
+                "logger",
+                f"consume_restore session_id={ref.session_id} entry_id={ref.entry_id} "
+                f"remaining={len(remaining)} cursor={state.cursor}",
+            )
 
     def _archive_last(
         self,
@@ -439,6 +488,15 @@ class RenameLogger:
         self._append(self.history_path, line)
 
     def _rotate(self) -> None:
+        if debug_log.is_enabled():
+            try:
+                size = self.history_path.stat().st_size
+            except OSError:
+                size = -1
+            debug_log.event(
+                "logger",
+                f"history_rotate path={self.history_path} size={size} keep={ROTATE_KEEP}",
+            )
         for i in range(ROTATE_KEEP - 1, 0, -1):
             src = self.log_dir / f"history.{i}.log"
             dst = self.log_dir / f"history.{i + 1}.log"
