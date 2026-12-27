@@ -34,10 +34,12 @@ class MainWindow:
         self.cfg = cfg or config_mod.load_config()
         set_language(self.cfg.language)
         self.paths: list[str] = []
+        self._shown_paths: list[str] = []
         self._busy = False
         self._listed_depth: int | None = None
         self._refresh_gen = 0
         self._refresh_in_flight = False
+        self._pending_add_baseline: tuple[int, str, tuple[str, ...]] | None = None
         self._build()
         self._setup_dnd()
 
@@ -150,7 +152,8 @@ class MainWindow:
 
     def _pick_files(self) -> None:
         chosen = filedialog.askopenfilenames(parent=self.root, title=tr("选择文件"))
-        self._add_paths(list(chosen))
+        if chosen:
+            self._add_paths(list(chosen))
 
     def _pick_dir(self) -> None:
         chosen = filedialog.askdirectory(parent=self.root, title=tr("选择文件夹"))
@@ -162,28 +165,75 @@ class MainWindow:
 
         paths = clipboard.get_paths()
         if not paths:
+            self._pending_add_baseline = None
             self._status.configure(text=tr("剪贴板为空或不可读"))
             return
         self._add_paths(paths)
 
     def _on_drop(self, event) -> None:
         files = self.root.tk.splitlist(event.data)
-        self._add_paths(list(files))
+        if files:
+            self._add_paths(list(files))
+
+    def _current_shown_paths(self) -> list[str]:
+        shown = getattr(self, "_shown_paths", None)
+        if shown is not None:
+            return list(shown)
+        listbox = getattr(self, "listbox", None)
+        if listbox is not None and hasattr(listbox, "get"):
+            return list(listbox.get(0, "end"))
+        if listbox is not None and hasattr(listbox, "items"):
+            return list(listbox.items)
+        return []
+
+    @staticmethod
+    def _count_added_paths(
+        before: tuple[str, ...] | list[str], after: list[str]
+    ) -> int:
+        existing = set(before)
+        return sum(1 for path in after if path not in existing)
+
+    @staticmethod
+    def _format_added_status(added: int, total: int) -> str:
+        return tr("已添加 {added} 项，共 {total} 项", added=added, total=total)
+
+    def _apply_added_status(
+        self, before_shown: tuple[str, ...] | list[str]
+    ) -> None:
+        if hasattr(self, "_status"):
+            shown = self._current_shown_paths()
+            added = self._count_added_paths(before_shown, shown)
+            self._status.configure(text=self._format_added_status(added, len(shown)))
+
+    def _finish_add_status(
+        self, gen: int, computed_baseline: list[str] | None = None
+    ) -> None:
+        pending = getattr(self, "_pending_add_baseline", None)
+        if pending is None or pending[0] != gen:
+            return
+        self._pending_add_baseline = None
+        if computed_baseline is not None:
+            before_shown: tuple[str, ...] | list[str] = computed_baseline
+        elif pending[1] == "shown":
+            before_shown = pending[2]
+        else:
+            before_shown = ()
+        self._apply_added_status(before_shown)
 
     def _add_paths(self, paths: list[str]) -> None:
+        pending = getattr(self, "_pending_add_baseline", None)
+        if pending is not None:
+            baseline = (pending[1], pending[2])
+        elif getattr(self, "_refresh_in_flight", False):
+            baseline = ("raw", tuple(self.paths))
+        else:
+            baseline = ("shown", tuple(self._current_shown_paths()))
         existing = set(self.paths)
-        added = 0
         for p in paths:
             if p and p not in existing and os.path.exists(p):
                 self.paths.append(p)
                 existing.add(p)
-                added += 1
-        if self._refresh() is not None:
-            self._status.configure(
-                text=tr(
-                    "已添加 {added} 项，共 {total} 项", added=added, total=len(self.paths)
-                )
-            )
+        self._refresh(add_baseline=baseline)
 
     def _on_close(self) -> None:
         if getattr(self, "_busy", False):
@@ -194,8 +244,10 @@ class MainWindow:
     def _clear(self) -> None:
         self._refresh_gen = getattr(self, "_refresh_gen", 0) + 1
         self._refresh_in_flight = False
+        self._pending_add_baseline = None
         self._listed_depth = None
         self.paths = []
+        self._shown_paths = []
         self.listbox.delete(0, "end")
         self._status.configure(text=tr("已清空"))
 
@@ -222,13 +274,19 @@ class MainWindow:
         )
 
     def _apply_display_items(self, items: list[PathItem], depth: int) -> None:
+        shown = [it.full for it in items]
+        self._shown_paths = shown
         self.listbox.delete(0, "end")
-        for it in items:
-            self.listbox.insert("end", it.full)
+        for full in shown:
+            self.listbox.insert("end", full)
         self._listed_depth = depth
 
     def _refresh(
-        self, *, force: bool = True, async_mode: bool | None = None
+        self,
+        *,
+        force: bool = True,
+        async_mode: bool | None = None,
+        add_baseline: tuple[str, tuple[str, ...]] | None = None,
     ) -> int | None:
         """按「展开子文件夹」勾选与层级刷新列表显示，并应用配置的排序。
 
@@ -240,6 +298,7 @@ class MainWindow:
         except ValueError:
             self._refresh_gen = getattr(self, "_refresh_gen", 0) + 1
             self._refresh_in_flight = False
+            self._pending_add_baseline = None
             self._listed_depth = None
             if hasattr(self, "_status"):
                 self._status.configure(text=tr("展开层级必须是大于等于 0 的整数"))
@@ -253,6 +312,7 @@ class MainWindow:
 
         gen = getattr(self, "_refresh_gen", 0) + 1
         self._refresh_gen = gen
+        self._pending_add_baseline = None
         if async_mode is None:
             use_async = hasattr(self, "root") and hasattr(self.root, "after")
         else:
@@ -260,23 +320,54 @@ class MainWindow:
 
         paths_snapshot = list(self.paths)
         expand = self.subdirs_var.get()
+        if not paths_snapshot:
+            self._refresh_in_flight = False
+            self._apply_display_items([], depth)
+            if add_baseline is not None:
+                before_shown = add_baseline[1] if add_baseline[0] == "shown" else ()
+                self._apply_added_status(before_shown)
+            return depth
         if not use_async:
             self._refresh_in_flight = False
             items = self._collect_display_items(paths_snapshot, expand, depth)
+            baseline_shown: tuple[str, ...] | list[str] | None = None
+            if add_baseline is not None:
+                if add_baseline[0] == "raw":
+                    baseline_items = self._collect_display_items(
+                        list(add_baseline[1]), expand, depth
+                    )
+                    baseline_shown = [it.full for it in baseline_items]
+                else:
+                    baseline_shown = add_baseline[1]
             self._apply_display_items(items, depth)
+            if baseline_shown is not None:
+                self._apply_added_status(baseline_shown)
             return depth
 
         self._listed_depth = None
         self._refresh_in_flight = True
+        if add_baseline is not None:
+            self._pending_add_baseline = (gen, add_baseline[0], add_baseline[1])
         cfg_snapshot = copy.deepcopy(self.cfg)
+        baseline_raw = (
+            list(add_baseline[1])
+            if add_baseline is not None and add_baseline[0] == "raw"
+            else None
+        )
 
         def worker() -> None:
             items: list[PathItem] | None = None
+            computed_baseline: list[str] | None = None
             error: Exception | None = None
             try:
                 items = self._collect_display_items(
                     paths_snapshot, expand, depth, cfg=cfg_snapshot
                 )
+                if baseline_raw is not None:
+                    baseline_items = self._collect_display_items(
+                        baseline_raw, expand, depth, cfg=cfg_snapshot
+                    )
+                    computed_baseline = [it.full for it in baseline_items]
             except Exception as exc:  # noqa: BLE001 - 避免后台线程异常导致刷新状态永久卡死
                 error = exc
             finally:
@@ -286,6 +377,7 @@ class MainWindow:
                         return
                     self._refresh_in_flight = False
                     if error is not None:
+                        self._pending_add_baseline = None
                         if hasattr(self, "_status"):
                             self._status.configure(
                                 text=tr("出错: {error}", error=error)
@@ -293,6 +385,7 @@ class MainWindow:
                         return
                     if items is not None:
                         self._apply_display_items(items, depth)
+                        self._finish_add_status(gen, computed_baseline)
 
                 try:
                     self._ui(finish)
@@ -305,6 +398,7 @@ class MainWindow:
     def _start(self, *, no_editor: bool = False, dry_run: bool = False) -> None:
         if self._busy:
             return
+        self._pending_add_baseline = None
         depth = self._refresh(force=False, async_mode=False)
         if depth is None:
             self.depth_spin.focus_set()
@@ -372,6 +466,7 @@ class MainWindow:
     def _finish_with_error(self, exc: Exception) -> None:
         """后台线程出错后的统一收尾：恢复可操作状态并提示。"""
         self._busy = False
+        self._pending_add_baseline = None
         self.root.configure(cursor="")
         if isinstance(exc, DuplicateTargetError):
             self._warn_duplicate_targets(exc)
@@ -459,6 +554,7 @@ class MainWindow:
     def _restore_last(self) -> None:
         if getattr(self, "_busy", False):
             return
+        self._pending_add_baseline = None
         log = RenameLogger(config_mod.log_dir())
         try:
             snapshot = log.restore_snapshot()
@@ -497,6 +593,7 @@ class MainWindow:
         """Confirm and clear rename history and its restore state."""
         if getattr(self, "_busy", False):
             return
+        self._pending_add_baseline = None
         if not messagebox.askyesno(
             tr("清除历史"),
             tr("确认清空历史记录及撤销数据？此操作无法撤销。"),
