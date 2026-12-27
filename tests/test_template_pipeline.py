@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from onomedit.core import config as config_mod
@@ -365,12 +367,114 @@ def test_expression_created_by_rule_in_another_scope_is_detected(tmp_path):
     assert outcome.pairs[0][1] == str(tmp_path / "photo.png")
 
 
-def test_direct_template_ignores_apply_rules_switch(tmp_path):
+@pytest.mark.parametrize(
+    "edited",
+    [
+        "${seq(width=3)}",
+        "${unknown()}",
+        "${foo",
+        "价格$$100",
+        "$${uuid()}",
+    ],
+)
+def test_apply_rules_false_keeps_templates_and_double_dollar_verbatim(
+    tmp_path, edited
+):
     source = _source(tmp_path)
-    outcome = RenamePipeline(_config(tmp_path, apply_rules=False, enable_envvars=False)).plan_editor_mode(
+    cfg = _config(tmp_path, apply_rules=False, enable_envvars=False)
+    outcome = RenamePipeline(cfg).plan_editor_mode([str(source)], edited_lines=[edited])
+
+    assert outcome.template_detected is False
+    assert outcome.template_plan is None
+    assert outcome.pairs == ((str(source), str(tmp_path / f"{edited}.jpg")),)
+
+
+def test_apply_rules_false_skips_auto_rules_even_when_enable_auto_rules_true(tmp_path):
+    source = _source(tmp_path)
+    cfg = _config(
+        tmp_path,
+        apply_rules=False,
+        enable_auto_rules=True,
+        auto_rules=[
+            Rule(scope="stem", kind="replace", find="photo", replace="changed-${seq()}")
+        ],
+    )
+    outcome = RenamePipeline(cfg).plan_editor_mode([str(source)])
+
+    assert outcome.template_detected is False
+    assert outcome.template_plan is None
+    assert outcome.pairs == ((str(source), str(source)),)
+    assert cfg.enable_auto_rules is True
+
+
+def test_apply_rules_false_full_allows_relative_and_absolute_still_validates(tmp_path):
+    source = _source(tmp_path)
+
+    # Ordinary full mode allows relative paths with literal template syntax
+    rel_cfg = _config(tmp_path, apply_rules=False, path_type="full")
+    rel_outcome = RenamePipeline(rel_cfg).plan_editor_mode(
+        [str(source)], edited_lines=["sub/${seq()}-$$100.jpg"]
+    )
+    assert rel_outcome.template_detected is False
+    assert rel_outcome.template_plan is None
+    assert rel_outcome.pairs == ((str(source), str(Path("sub") / "${seq()}-$$100.jpg")),)
+
+    # --absolute still enforces validate_target while keeping ${...} and $$ literal
+    abs_cfg = _config(tmp_path, apply_rules=False, path_type="full")
+    abs_target = str(tmp_path / "${unknown()}-$$100.jpg")
+    abs_outcome = RenamePipeline(abs_cfg, absolute=True).plan_editor_mode(
+        [str(source)], edited_lines=[abs_target]
+    )
+    assert abs_outcome.template_detected is False
+    assert abs_outcome.template_plan is None
+    assert abs_outcome.pairs == ((str(source), abs_target),)
+
+    with pytest.raises(PipelineError):
+        RenamePipeline(abs_cfg, absolute=True).plan_editor_mode(
+            [str(source)], edited_lines=["relative/${seq()}.jpg"]
+        )
+
+
+def test_apply_rules_false_keeps_sanitize_and_empty_ext_removal(tmp_path):
+    source = _source(tmp_path)
+
+    stem_cfg = _config(tmp_path, apply_rules=False, path_type="stem")
+    stem_cfg.safety.sanitize = True
+    stem_outcome = RenamePipeline(stem_cfg).plan_editor_mode(
+        [str(source)], edited_lines=["bad:name-${seq()}-$$"]
+    )
+    assert stem_outcome.template_detected is False
+    assert stem_outcome.pairs == (
+        (str(source), str(tmp_path / "bad_name-${seq()}-$$.jpg")),
+    )
+
+    ext_cfg = _config(tmp_path, apply_rules=False, path_type="ext")
+    ext_outcome = RenamePipeline(ext_cfg).plan_editor_mode(
+        [str(source)], edited_lines=[""]
+    )
+    assert ext_outcome.template_detected is False
+    assert ext_outcome.pairs == ((str(source), str(tmp_path / "photo")),)
+
+
+def test_apply_rules_true_enable_auto_rules_false_skips_auto_rules_but_evaluates_templates(
+    tmp_path,
+):
+    source = _source(tmp_path)
+    cfg = _config(
+        tmp_path,
+        apply_rules=True,
+        enable_auto_rules=False,
+        auto_rules=[
+            Rule(scope="stem", kind="replace", find="photo", replace="from-rule")
+        ],
+    )
+    outcome = RenamePipeline(cfg).plan_editor_mode(
         [str(source)], edited_lines=["${upper(stem)}"]
     )
-    assert outcome.pairs[0][1] == str(tmp_path / "PHOTO.jpg")
+
+    assert outcome.template_detected is True
+    assert outcome.template_plan is not None
+    assert outcome.pairs == ((str(source), str(tmp_path / "PHOTO.jpg")),)
 
 
 def test_full_template_directory_dependency_is_rejected(tmp_path):

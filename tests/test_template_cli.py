@@ -100,3 +100,29 @@ def test_cli_preview_includes_requested_and_frozen_suffix(template_cli, monkeypa
     assert str(template_cli.with_name("goal.jpg")) in output
     assert str(template_cli.with_name("goal (1).jpg")) in output
     assert "conflict-resolved" in output
+
+
+def test_cli_noninteractive_pipe_succeeds_with_literal_template_when_apply_rules_false(
+    tmp_path, isolated_config, monkeypatch, capsys
+):
+    source = tmp_path / "photo.jpg"
+    source.write_text("content", encoding="utf-8")
+    cfg = config_mod.default_config()
+    cfg.editor = "fake"
+    cfg.expand_subdirs = False
+    cfg.apply_rules = False
+    cfg.temp_dir = str(tmp_path)
+    config_mod.save_config(cfg)
+
+    def edit(command, path, signature, **kwargs):
+        path.write_text("${seq()}-$$100\n", encoding="utf-8")
+
+    monkeypatch.setattr("onomedit.core.editor.launch_and_wait", edit)
+    monkeypatch.setattr(cli.sys, "stdin", io.StringIO(str(source) + "\n"))
+
+    assert cli.main(["rename"]) == 0
+    captured = capsys.readouterr()
+    assert "[y/N]" not in captured.out
+    assert "--dry-run" not in captured.err
+    assert not source.exists()
+    assert source.with_name("${seq()}-$$100.jpg").exists()

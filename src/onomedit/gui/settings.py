@@ -38,6 +38,7 @@ class SettingsWindow(tk.Toplevel):
         # 或高 DPI 环境下底部按钮始终可达。
         self.resizable(True, True)
         self._vars: dict[str, tk.Variable] = {}
+        self._checks: dict[str, ttk.Checkbutton] = {}
         self._build()
         self.transient(master)
         self.grab_set()
@@ -127,7 +128,12 @@ class SettingsWindow(tk.Toplevel):
         row3 = ttk.LabelFrame(body, text=tr("行为"), padding=8)
         row3.pack(fill="x", **pad)
         self._check("open_editor", tr("打开编辑器"), row3)
-        self._check("apply_rules", tr("应用规则"), row3)
+        self._check(
+            "apply_rules",
+            tr("应用规则（模板与自动规则）"),
+            row3,
+            command=self._sync_rule_controls,
+        )
         self._check("enable_auto_rules", tr("自动替换规则"), row3)
         self._check(
             "skip_confirmation", tr("跳过重命名确认（编辑保存后直接执行）"), row3
@@ -164,6 +170,7 @@ class SettingsWindow(tk.Toplevel):
         )
         viewport.pack(fill="both", expand=True)
 
+        self._sync_rule_controls()
         self._fit_to_screen(body, btns, scrollbar)
 
     def _fit_to_screen(
@@ -213,16 +220,39 @@ class SettingsWindow(tk.Toplevel):
         )
         self._vars[key] = var
 
-    def _check(self, dotted: str, label: str, parent: ttk.Frame) -> None:
+    def _check(
+        self,
+        dotted: str,
+        label: str,
+        parent: ttk.Frame,
+        *,
+        command: Callable[[], None] | None = None,
+    ) -> None:
         obj = self.cfg
         parts = dotted.split(".")
         for p in parts[:-1]:
             obj = getattr(obj, p)
         var = tk.BooleanVar(value=bool(getattr(obj, parts[-1])))
-        ttk.Checkbutton(parent, text=label, variable=var).grid(
+        kwargs: dict[str, object] = {"text": label, "variable": var}
+        if command is not None:
+            kwargs["command"] = command
+        widget = ttk.Checkbutton(parent, **kwargs)
+        widget.grid(
             row=len(parent.grid_slaves()), column=0, columnspan=2, sticky="w", pady=1
         )
         self._vars[dotted] = var
+        self._checks[dotted] = widget
+
+    def _sync_rule_controls(self) -> None:
+        checks = getattr(self, "_checks", None)
+        if not checks:
+            return
+        auto_rules_check = checks.get("enable_auto_rules")
+        apply_rules_var = self._vars.get("apply_rules")
+        if auto_rules_check is not None and apply_rules_var is not None:
+            auto_rules_check.configure(
+                state="normal" if apply_rules_var.get() else "disabled"
+            )
 
     def _save(self) -> None:
         cfg = copy.deepcopy(self.cfg)
@@ -269,3 +299,4 @@ class SettingsWindow(tk.Toplevel):
             if dotted == "language":
                 value = f"{LANGUAGE_NAMES[value]} ({value})"
             var.set(value)
+        self._sync_rule_controls()

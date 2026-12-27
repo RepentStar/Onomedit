@@ -322,6 +322,13 @@ class MainWindow:
         except ValueError as e:
             self._finish_with_error(e)
             return
+        if no_editor and not cfg.apply_rules:
+            message = tr(
+                "当前已关闭“应用规则（模板与自动规则）”，无法直接应用规则；请在设置中开启后再试"
+            )
+            self._status.configure(text=message)
+            messagebox.showwarning(tr("提示"), message, parent=self.root)
+            return
         if no_editor:
             cfg.open_editor = False
         elif not dry_run:

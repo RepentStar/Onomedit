@@ -421,3 +421,276 @@ def test_listview_localizes_template_status_without_changing_internal_keys(
     set_language(language)
     internal_keys = ("ready", "unchanged", "conflict-resolved")
     assert [listview._localize_template_status(key) for key in internal_keys] == expected
+
+
+@pytest.mark.parametrize(
+    "language, expected_title, expected_message",
+    [
+        (
+            "zh-CN",
+            "提示",
+            "当前已关闭“应用规则（模板与自动规则）”，无法直接应用规则；请在设置中开启后再试",
+        ),
+        (
+            "en-US",
+            "Notice",
+            "Apply rules (templates and automatic rules) is disabled; enable it in Settings before applying rules directly",
+        ),
+    ],
+)
+def test_direct_apply_rules_intercepted_when_apply_rules_false(
+    monkeypatch, tmp_path, language, expected_title, expected_message
+):
+    from onomedit.gui import app
+
+    set_language(language)
+    warnings = []
+
+    class Value:
+        def __init__(self, value):
+            self.value = value
+
+        def get(self):
+            return self.value
+
+    def load_cfg():
+        cfg = config.default_config()
+        cfg.apply_rules = False
+        return cfg
+
+    def fail_pipeline(*_args, **_kwargs):
+        raise AssertionError("RenamePipeline must not be called when intercepted")
+
+    def fail_thread(*_args, **_kwargs):
+        raise AssertionError("Worker thread must not be started when intercepted")
+
+    monkeypatch.setattr(app.config_mod, "load_config", load_cfg)
+    monkeypatch.setattr(app.config_mod, "validate_config", lambda _cfg: None)
+    monkeypatch.setattr(app, "RenamePipeline", fail_pipeline)
+    monkeypatch.setattr(app.threading, "Thread", fail_thread)
+    monkeypatch.setattr(
+        app.messagebox,
+        "showwarning",
+        lambda title, message, **kwargs: warnings.append((title, message, kwargs)),
+    )
+
+    window = app.MainWindow.__new__(app.MainWindow)
+    window._busy = False
+    window._listed_depth = 0
+    window.root = GuiRoot()
+    window._status = GuiStatus()
+    window.paths = [str(tmp_path / "source.txt")]
+    window.cfg = load_cfg()
+    window.path_type_var = Value(window.cfg.path_type)
+    window.depth_var = Value("0")
+    window.depth_spin = SimpleNamespace(focus_set=lambda: None)
+    window.listbox = SimpleNamespace(get=lambda *_args: (str(tmp_path / "source.txt"),))
+    window._refresh = lambda **_kwargs: 0
+
+    window._start(no_editor=True)
+
+    assert window._busy is False
+    assert window._status.text == expected_message
+    assert warnings == [(expected_title, expected_message, {"parent": window.root})]
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_editor_and_preview_still_proceed_when_apply_rules_false(
+    monkeypatch, tmp_path, dry_run
+):
+    from onomedit.gui import app
+
+    planned = []
+    ordinary_outcome = SimpleNamespace(
+        template_detected=False,
+        template_plan=None,
+        pairs=((str(tmp_path / "source.txt"), str(tmp_path / "source.txt")),),
+    )
+
+    class Pipeline:
+        def __init__(self, cfg, **_kwargs):
+            self.cfg = cfg
+
+        def plan_editor_mode(self, paths):
+            planned.append((self.cfg.apply_rules, paths))
+            return ordinary_outcome
+
+    class Thread:
+        def __init__(self, *, target, daemon):
+            self.target = target
+
+        def start(self):
+            self.target()
+
+    class Value:
+        def __init__(self, value):
+            self.value = value
+
+        def get(self):
+            return self.value
+
+    class Root(GuiRoot):
+        def after(self, _delay, callback):
+            callback()
+
+    def load_cfg():
+        cfg = config.default_config()
+        cfg.apply_rules = False
+        return cfg
+
+    monkeypatch.setattr(app.config_mod, "load_config", load_cfg)
+    monkeypatch.setattr(app.config_mod, "validate_config", lambda _cfg: None)
+    monkeypatch.setattr(app, "RenamePipeline", Pipeline)
+    monkeypatch.setattr(app.threading, "Thread", Thread)
+    monkeypatch.setattr(
+        app.messagebox,
+        "showwarning",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("Editor and preview flows must not be intercepted")
+        ),
+    )
+
+    window = app.MainWindow.__new__(app.MainWindow)
+    window._busy = False
+    window._listed_depth = 0
+    window.root = Root()
+    window._status = GuiStatus()
+    window.paths = [str(tmp_path / "source.txt")]
+    window.cfg = load_cfg()
+    window.path_type_var = Value(window.cfg.path_type)
+    window.depth_var = Value("0")
+    window.depth_spin = SimpleNamespace(focus_set=lambda: None)
+    window.listbox = SimpleNamespace(get=lambda *_args: (str(tmp_path / "source.txt"),))
+    window._refresh = lambda **_kwargs: 0
+    shown = []
+    window._show_list = lambda *args, **kwargs: shown.append((args, kwargs))
+
+    window._start(no_editor=False, dry_run=dry_run)
+
+    assert planned == [(False, [str(tmp_path / "source.txt")])]
+    assert len(shown) == 1
+    assert shown[0][1]["dry_run"] is dry_run
+
+
+def test_settings_window_syncs_auto_rules_state_and_preserves_value_on_save(
+    monkeypatch,
+):
+    from onomedit.gui import settings
+
+    class FakeVar:
+        def __init__(self, value=None):
+            self._value = value
+
+        def get(self):
+            return self._value
+
+        def set(self, value):
+            self._value = value
+
+    class FakeWidget:
+        def __init__(self, *_args, **kwargs):
+            self.kwargs = kwargs
+            self.options = dict(kwargs)
+            self._slaves = []
+
+        def pack(self, **_kwargs):
+            pass
+
+        def grid(self, **_kwargs):
+            pass
+
+        def grid_slaves(self):
+            return self._slaves
+
+        def bind(self, *_args, **_kwargs):
+            pass
+
+        def configure(self, **kwargs):
+            self.options.update(kwargs)
+
+        def create_window(self, *_args, **_kwargs):
+            return 1
+
+        def yview(self, *_args):
+            pass
+
+        def set(self, *_args):
+            pass
+
+        def bbox(self, *_args):
+            return (0, 0, 100, 100)
+
+        def itemconfigure(self, *_args, **_kwargs):
+            pass
+
+        def lookup(self, *_args, **_kwargs):
+            return "#ffffff"
+
+        def winfo_reqwidth(self):
+            return 400
+
+        def winfo_reqheight(self):
+            return 300
+
+    monkeypatch.setattr(settings.tk, "StringVar", FakeVar)
+    monkeypatch.setattr(settings.tk, "BooleanVar", FakeVar)
+    monkeypatch.setattr(settings.tk, "Canvas", FakeWidget)
+    for name in (
+        "Frame",
+        "LabelFrame",
+        "Label",
+        "Combobox",
+        "Entry",
+        "Checkbutton",
+        "Button",
+        "Scrollbar",
+        "Style",
+    ):
+        monkeypatch.setattr(settings.ttk, name, FakeWidget)
+
+    saved = []
+    monkeypatch.setattr(settings.config_mod, "save_config", lambda cfg: saved.append(cfg))
+    monkeypatch.setattr(settings.config_mod, "validate_config", lambda _cfg: None)
+    monkeypatch.setattr(settings.config_mod, "ensure_default_editor", lambda _cfg: None)
+
+    cfg = config.default_config()
+    cfg.apply_rules = False
+    cfg.enable_auto_rules = True
+
+    win = settings.SettingsWindow.__new__(settings.SettingsWindow)
+    win.cfg = cfg
+    win._on_save = None
+    win._vars = {}
+    win._checks = {}
+    win.bind = lambda *_args, **_kwargs: None
+    win.update_idletasks = lambda: None
+    win.winfo_screenwidth = lambda: 1920
+    win.winfo_screenheight = lambda: 1080
+    win.minsize = lambda *_args: None
+    win.maxsize = lambda *_args: None
+    win.destroy = lambda: None
+    win._build()
+
+    assert win._checks["apply_rules"].kwargs["text"] == "应用规则（模板与自动规则）"
+    assert win._checks["apply_rules"].kwargs["command"] == win._sync_rule_controls
+    assert win._checks["enable_auto_rules"].options["state"] == "disabled"
+
+    # Toggle apply_rules on -> enable_auto_rules becomes normal
+    win._vars["apply_rules"].set(True)
+    win._sync_rule_controls()
+    assert win._checks["enable_auto_rules"].options["state"] == "normal"
+
+    # Toggle apply_rules off again and save -> enable_auto_rules remains True in saved cfg
+    win._vars["apply_rules"].set(False)
+    win._sync_rule_controls()
+    assert win._checks["enable_auto_rules"].options["state"] == "disabled"
+    win._save()
+    assert len(saved) == 1
+    assert saved[0].apply_rules is False
+    assert saved[0].enable_auto_rules is True
+
+    # Reset restores defaults (apply_rules=True) and re-enables enable_auto_rules
+    win._reset()
+    assert win._vars["apply_rules"].get() is True
+    assert win._vars["enable_auto_rules"].get() is True
+    assert win._checks["enable_auto_rules"].options["state"] == "normal"

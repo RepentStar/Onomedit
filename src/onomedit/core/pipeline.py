@@ -774,45 +774,52 @@ class RenamePipeline:
             compile_offsets.append(offset)
             planned_lines.append(planned)
 
-        has_any_expression = any(
-            _contains_template_expression(line) for line in compile_lines
-        )
-        empty_placeholders = [
-            line == ""
-            and (kind == pathitem.PATH_TYPE_EXT or not has_any_expression)
-            for line, kind in zip(compile_lines, compile_kinds, strict=True)
-        ]
-        effective_compile_lines = [
-            "\ue000" if is_empty else line
-            for line, is_empty in zip(compile_lines, empty_placeholders, strict=True)
-        ]
+        if self.cfg.apply_rules:
+            has_any_expression = any(
+                _contains_template_expression(line) for line in compile_lines
+            )
+            empty_placeholders = [
+                line == ""
+                and (kind == pathitem.PATH_TYPE_EXT or not has_any_expression)
+                for line, kind in zip(compile_lines, compile_kinds, strict=True)
+            ]
+            effective_compile_lines = [
+                "\ue000" if is_empty else line
+                for line, is_empty in zip(compile_lines, empty_placeholders, strict=True)
+            ]
 
-        try:
-            compiled = compile_batch(effective_compile_lines, context)
-            expanded = compiled.evaluate()
-        except TemplateError as exc:
-            offset = compile_offsets[exc.row - 1]
-            message = str(exc).split(": ", 1)[-1]
-            raise TemplateError(
-                message,
-                row=exc.row,
-                column_start=max(1, exc.column_start - offset),
-                column_end=max(1, exc.column_end - offset),
-            ) from exc
-        except ValueError as exc:
-            raise PipelineError(str(exc)) from exc
+            try:
+                compiled = compile_batch(effective_compile_lines, context)
+                expanded = compiled.evaluate()
+            except TemplateError as exc:
+                offset = compile_offsets[exc.row - 1]
+                message = str(exc).split(": ", 1)[-1]
+                raise TemplateError(
+                    message,
+                    row=exc.row,
+                    column_start=max(1, exc.column_start - offset),
+                    column_end=max(1, exc.column_end - offset),
+                ) from exc
+            except ValueError as exc:
+                raise PipelineError(str(exc)) from exc
 
-        for idx, is_empty in enumerate(empty_placeholders):
-            if is_empty:
-                expanded[idx] = ""
+            for idx, is_empty in enumerate(empty_placeholders):
+                if is_empty:
+                    expanded[idx] = ""
 
-        self._compiled = compiled
-        self._planned_lines = tuple(planned_lines)
-        self._template_detected = any(
-            not isinstance(part, Literal)
-            for source_line in compiled.lines
-            for part in source_line.parts
-        )
+            self._compiled = compiled
+            self._planned_lines = tuple(planned_lines)
+            self._template_detected = any(
+                not isinstance(part, Literal)
+                for source_line in compiled.lines
+                for part in source_line.parts
+            )
+        else:
+            compiled = None
+            expanded = list(planned_lines)
+            self._compiled = None
+            self._planned_lines = tuple(planned_lines)
+            self._template_detected = False
 
         pairs = []
         for line, (item, draft, kind, value) in enumerate(
@@ -820,9 +827,12 @@ class RenamePipeline:
         ):
             full = value if kind == pathitem.PATH_TYPE_FULL else draft.dir_prefix + value
             try:
-                has_expression = any(
-                    not isinstance(part, Literal)
-                    for part in compiled.lines[line - 1].parts
+                has_expression = (
+                    compiled is not None
+                    and any(
+                        not isinstance(part, Literal)
+                        for part in compiled.lines[line - 1].parts
+                    )
                 )
                 if kind == pathitem.PATH_TYPE_FULL:
                     full = value
