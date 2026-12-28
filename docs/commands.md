@@ -160,6 +160,8 @@ onomedit gui
 
 ## `version`
 
+Python 版的版本号不带前缀。若看到 `R` 开头的版本号，当前运行的是 [Onomedit 主项目](https://github.com/RepentStar/Onomeditpp) 的 Rust 版
+
 ```powershell
 onomedit version
 # onomedit 0.5.0

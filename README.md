@@ -2,13 +2,20 @@
 
 <img src="src/onomedit/gui/assets/onomedit.png" width="96" height="96" alt="Onomedit 应用图标">
 
-# Onomedit
+# Onomedit（Python 版）
 
 **用你熟悉的文本编辑器批量重命名文件和文件夹**
 
 [功能一览](#功能一览) &emsp; [安装](#安装) &emsp; [快速上手](#快速上手) &emsp; [示例](#示例) &emsp; [详细文档](#详细文档)
 
 </div>
+
+> [!IMPORTANT]
+> **Python 版已进入维护阶段，仅修复安全漏洞，不再添加新功能。**
+>
+> [Onomedit 主项目](https://github.com/RepentStar/Onomeditpp) 现由 Rust 实现。新功能和日常开发都在主仓库进行。Windows 用户推荐[下载完整版 onomedit.exe](https://github.com/RepentStar/Onomeditpp/releases/latest/download/onomedit.exe)，在终端中使用 `onomedit` 命令
+>
+> 下文仅介绍 Python 版。切换前请阅读[升级与回滚说明](https://github.com/RepentStar/Onomeditpp/blob/main/docs/safety.md#从旧版升级与回滚)
 
 Onomedit 把待改名称写进临时文件，每行一个。你可以用记事本、VS Code 或 Vim 的查找替换、多光标、列编辑和宏批量改名。保存并关闭编辑器后，程序会校验并执行重命名
 
@@ -33,7 +40,7 @@ Onomedit 把待改名称写进临时文件，每行一个。你可以用记事�
 | 名称清理       | 非法字符、保留名、尾随点空格自动收拾干净                              | 默认开启                          |
 | GUI            | 拖拽添加、预览确认、逐项勾选、恢复上次                                | `onomedit gui`                    |
 | 编辑器适配     | 自动探测编辑器，支持 `code -w`、多标签轮询、超时控制                  | `config set-editor code -w`       |
-| 配置 & 语言    | 查看 / 修改 / 重置配置，中英文切换，和 Rust 版设置互通                | `onomedit config`                 |
+| 配置 & 语言    | 查看 / 修改 / 重置配置，中英文切换，与主项目共用配置目录              | `onomedit config`                 |
 | 调试日志       | `--debug` 实时追踪全流程并追加写入配置目录 `debug.log`                | `onomedit rename "*.jpg" --debug` |
 | Shell 补全     | bash / zsh / fish / pwsh / psc 补全脚本                               | `onomedit completion pwsh`        |
 | 三种发行版     | 完整版、纯 CLI、纯 GUI，按需下载                                      | 见[安装](#安装)                   |
@@ -42,7 +49,7 @@ Onomedit 把待改名称写进临时文件，每行一个。你可以用记事�
 
 ## 安装
 
-从 [GitHub Releases](https://github.com/RepentStar/Onomedit/releases) 下载 Windows 预编译程序，无需安装 Python 或额外的 GUI 依赖
+如需继续使用 Python 版，可从 [Python 版 Releases](https://github.com/RepentStar/Onomedit/releases) 下载 Windows 预编译程序，无需单独安装 Python 或 GUI 依赖
 
 | 文件               | 使用方式                                          |
 | ------------------ | ------------------------------------------------- |
@@ -50,10 +57,10 @@ Onomedit 把待改名称写进临时文件，每行一个。你可以用记事�
 | `onomedit-cli.exe` | 纯命令行版本，在终端中以 `onomedit-cli` 运行      |
 | `onomedit-gui.exe` | 纯 GUI 版，双击打开且不弹终端窗口，支持文件拖拽   |
 
-把程序放进 `PATH` 中的目录即可在任意终端调用。下文命令以 `onomedit` 为例
+下文命令以 Python 版的 `onomedit` 为例。两版都提供同名程序，若同时保留，请用完整路径指定要运行的版本
 
 > [!NOTE]
-> Onomedit 有 Python 和 Rust 两种实现，沿用 `onomedit` 程序名，设置互通，基本用法一致。本仓库提供 Python 实现，Rust 实现见 [Onomeditpp](https://github.com/RepentStar/Onomeditpp)
+> 运行 `onomedit version` 可辨别当前程序。Python 版输出如 `onomedit 0.5.0`，主项目的版本号带 `R` 前缀。两版独立编号，不能直接比较数字大小来判断新旧
 
 ## 快速上手
 

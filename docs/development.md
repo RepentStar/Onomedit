@@ -1,6 +1,8 @@
-# 开发与打包
+# Python 版开发与打包
 
 [返回 README](../README.md)
+
+本仓库仅维护 Python 版的安全修复。新功能开发和相关贡献请前往 [Onomedit 主仓库](https://github.com/RepentStar/Onomeditpp)。以下说明供维护和构建 Python 版使用
 
 ## 从源码运行
 
